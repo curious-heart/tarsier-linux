@@ -43,6 +43,12 @@ int batteryPercent(int voltage)
 
 DrController::DrController(MyController &client) : QObject(&client), transport(client)
 {
+    // 先清理 DR 会话，再由上层处理界面、重连和未完成记录。断开过程中不再请求断开。
+    connect(&transport, &MyController::modbusStateChanged, this, [this](int state) {
+        if (state == Disconnecting || state == Disconnected || state == ConnectError)
+            endSession();
+    });
+
     parameterDeadline.setObjectName("parameterDeadline");
     parameterDeadline.setSingleShot(true);
     parameterDeadline.setInterval(30000);
@@ -93,6 +99,7 @@ bool DrController::synchronizeParameters(const DrParameters &parameters, int sta
     QMap<int, quint64> batch;
     for (auto it = values.cbegin(); it != values.cend(); ++it)
         batch.insert(it.key(), nextRequestId());
+    parameterFailure = false;
     pendingWrites = batch;
     parameterDeadline.start();
     emit parameterSyncStarted();
@@ -140,8 +147,27 @@ void DrController::failParameterSync()
 {
     if (!parameterSyncActive())
         return;
+    rejectParameters();
+}
+
+void DrController::rejectParameters()
+{
+    parameterFailure = true;
     cancelParameterSync();
+    stopMonitoring();
     emit parameterSyncFailed();
+}
+
+void DrController::endSession()
+{
+    // Disconnecting 和 Disconnected 可能连续到达，第二次清理不能抹去首次中断原因。
+    if (parameterSyncActive())
+        parameterFailure = true;
+    cancelParameterSync();
+    stopMonitoring();
+    // 旧会话不会再交付有效回复，新连接可以立即读取。全局请求编号不回退。
+    durationReadId = 0;
+    discardDuration = false;
 }
 
 void DrController::startMonitoring(std::function<int()> station, bool rangeActive)
@@ -169,6 +195,7 @@ void DrController::startRangeMonitoring()
 
 void DrController::stopMonitoring()
 {
+    invalidateDurationRead();
     rangeTimer.stop();
     metersTimer.stop();
     batteryTimer.stop();
@@ -197,10 +224,28 @@ void DrController::readBatteryLevel(int station)
     transport.readData(BatteryLevel, 1, station);
 }
 
-void DrController::readDuration(int station, quint64 requestId)
+void DrController::readDuration(int station)
 {
-    if (requestId)
-        transport.readData(ExposureTime, 1, station, requestId);
+    if (durationReadId)
+        return;
+    durationReadId = nextRequestId();
+    transport.readData(ExposureTime, 1, station, durationReadId);
+}
+
+void DrController::invalidateDurationRead()
+{
+    if (durationReadId)
+        discardDuration = true;
+}
+
+bool DrController::takeDurationReply(quint64 requestId)
+{
+    if (!requestId || requestId != durationReadId)
+        return false;
+    durationReadId = 0;
+    const bool valid = !discardDuration;
+    discardDuration = false;
+    return valid;
 }
 
 void DrController::processMonitoringReply(const QMap<int, quint16> &values)

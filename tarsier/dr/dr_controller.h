@@ -33,6 +33,10 @@ public:
     void processParameterReply(int address, bool success, quint64 requestId);
     /** 断开或退出时作废当前批次，不重放写入，也不发出完成信号。 */
     void cancelParameterSync();
+    /** 写入或回读失败时撤销批次、停止监测，再通知上层处理断开与恢复。 */
+    void rejectParameters();
+    /** 失败或中断标记跨越断开通知，下一批参数受理时清除。 */
+    bool hasParameterFailure() const { return parameterFailure; }
 
     /**
      * @brief 启动常规监测并立即读取一次电量。每次轮询调用 station 获取当前站号。
@@ -41,7 +45,7 @@ public:
     void startMonitoring(std::function<int()> station, bool rangeActive);
     /** 范围指示操作后按需启动，重复调用不重置正在运行的周期。 */
     void startRangeMonitoring();
-    /** 仅停止后续轮询。在途的时间回读由上层按请求编号作废。 */
+    /** 暂停轮询并作废在途时间回读。断开前仍需等待其回复才能再读同一地址。 */
     void stopMonitoring();
 
     void readState(int station);
@@ -49,8 +53,11 @@ public:
     void readRangeStatus(int station);
     void readBatteryLevel(int station);
 
-    /** 时间回读必须单独编号，供上层在编辑参数或开始操作后丢弃过期回复。 */
-    void readDuration(int station, quint64 requestId);
+    /** 先登记编号再提交，同一会话最多保留一个在途的时间请求。 */
+    void readDuration(int station);
+    void invalidateDurationRead();
+    /** 只消费编号匹配的时间回复。已作废的回复释放占位但返回 false。 */
+    bool takeDurationReply(quint64 requestId);
     void processMonitoringReply(const QMap<int, quint16> &values);
 
     enum class DeviceState { Normal, HighTemperature, LowTemperature, InternalError, LowVoltage, Unknown };
@@ -74,6 +81,10 @@ signals:
 
 private:
     void failParameterSync();
+    void endSession();
+    bool parameterFailure = false;
+    quint64 durationReadId = 0;
+    bool discardDuration = false;
     MyController &transport;
     quint64 lastRequestId = 0;
     QMap<int, quint64> pendingWrites;

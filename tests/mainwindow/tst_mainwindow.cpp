@@ -211,8 +211,8 @@ private slots:
         dr.readMeters(17);
         dr.readRangeStatus(17);
         dr.readBatteryLevel(17);
-        dr.readDuration(17, 0);
-        dr.readDuration(17, 42);
+        dr.readDuration(17);
+        dr.readDuration(17); // 同一地址已有请求时不重复提交。
         const QList<int> addresses{4, 8, 10, 14, 7};
         QCOMPARE(reads.size(), addresses.size());
         for (int i = 0; i < reads.size(); ++i)
@@ -220,7 +220,7 @@ private slots:
             QCOMPARE(reads[i].address, addresses[i]);
             QCOMPARE(reads[i].count, quint16(i == 1 ? 2 : 1));
             QCOMPARE(reads[i].station, 17);
-            QCOMPARE(reads[i].id, quint64(i == 4 ? 42 : 0));
+            QCOMPARE(reads[i].id != 0, i == 4);
         }
     }
 
@@ -784,6 +784,81 @@ private slots:
         for (int address : parameterIds.keys())
             dr.processParameterReply(address, true, parameterIds.value(address));
         QCOMPARE(done.size(), 1);
+    }
+
+    void durationReplyAcrossSessions()
+    {
+        MyController transport;
+        DrController dr(transport);
+        dr.readDuration(1);
+        const auto paused = lastTimeRead;
+        dr.stopMonitoring();
+        dr.readDuration(1);
+        QCOMPARE(timeReads, 1);
+        QVERIFY(!dr.takeDurationReply(paused));
+        dr.readDuration(1);
+        const auto old = lastTimeRead;
+        QVERIFY(old != paused);
+        emit transport.modbusStateChanged(Disconnecting);
+        emit transport.modbusStateChanged(Disconnected);
+        emit transport.modbusStateChanged(Connected);
+        dr.readDuration(1);
+        QCOMPARE(timeReads, 3);
+        QVERIFY(lastTimeRead != old);
+        QVERIFY(!dr.takeDurationReply(old));
+        QVERIFY(!dr.takeDurationReply(0));
+        QVERIFY(dr.takeDurationReply(lastTimeRead));
+        QVERIFY(!dr.takeDurationReply(lastTimeRead));
+    }
+
+    void interruptedParameterBatch()
+    {
+        MyController transport;
+        DrController dr(transport);
+        QSignalSpy failed(&dr, &DrController::parameterSyncFailed);
+        QSignalSpy done(&dr, &DrController::parameterSyncSucceeded);
+        delayParameters = true;
+        const DrParameters params{70, 3000, 0};
+        QVERIFY(dr.synchronizeParameters(params, 1));
+        const auto old = parameterIds;
+        emit transport.modbusStateChanged(Disconnecting);
+        QVERIFY(!dr.parameterSyncActive());
+        QVERIFY(dr.hasParameterFailure());
+        QVERIFY(!dr.findChild<QTimer *>("parameterDeadline")->isActive());
+        emit transport.modbusStateChanged(Disconnected);
+        QVERIFY(dr.hasParameterFailure());
+        QCOMPARE(failed.size(), 0); // 断开通知本身不能再触发一次主动断开。
+        QCOMPARE(writes, 3);
+        emit transport.modbusStateChanged(Connected);
+        QVERIFY(dr.synchronizeParameters(params, 1));
+        QVERIFY(!dr.hasParameterFailure());
+        for (int address : old.keys())
+            dr.processParameterReply(address, true, old.value(address));
+        QCOMPARE(done.size(), 0);
+        for (int address : parameterIds.keys())
+            dr.processParameterReply(address, true, parameterIds.value(address));
+        QCOMPARE(done.size(), 1);
+        QVERIFY(!dr.hasParameterFailure());
+    }
+
+    void parameterFailureKeepsFirstError()
+    {
+        MainWindow window;
+        delayParameters = true;
+        choose(window, "None");
+        auto *transport = window.findChild<MyController *>();
+        emit transport->modbusErrorOccurred("first-error");
+        emit transport->modbusErrorOccurred("later-error");
+        emit transport->writeDataFinished(6, false, parameterIds.value(6));
+        const auto message = window.statusBar()->currentMessage();
+        QVERIFY(message.contains("first-error"));
+        QVERIFY(!message.contains("later-error"));
+        QVERIFY(message.contains("参数未确认"));
+        for (int address : parameterIds.keys())
+            emit transport->writeDataFinished(address, true, parameterIds.value(address));
+        QCOMPARE(window.statusBar()->currentMessage(), message);
+        QVERIFY(!window.findChild<QPushButton *>("exposure")->isEnabled());
+        QVERIFY(!window.findChild<QTimer *>("drMetersTimer")->isActive());
     }
 
     void parameterConfirmation()

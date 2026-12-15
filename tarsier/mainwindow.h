@@ -120,8 +120,8 @@ private:
     void bindMonitoringDisplay();
     void applyDurationRead(quint16 milliseconds);
     void startControllerMonitoring();
-    void stopControllerMonitoring();
-    void parameterFailure();
+    void onParameterFailure();
+    QString parameterFailureMessage() const;
     void applyParameters(int key, int vol, int amt, int duration);
     void verifyControllerIdle();
     void initialCheckFailed();
@@ -144,7 +144,6 @@ private:
     void show_image_op_info_widgets(bool show = true);
     void clear_preview_area();
     static QString get_exposure_info_str();
-    void invalidateTimeRead();
 
 private:
     Ui::MainWindow *ui;
@@ -154,9 +153,6 @@ private:
     bool editingManual = false;
     bool parametersConfirmed = false;
     QString controllerError;
-    bool parameterSyncFailed = false;
-    quint64 timeReadId = 0;
-    bool discardTimeRead = false;
     quint64 parameterReadId = 0;
     QPushButton *syncButton;
     bool waitingForImage = false;
