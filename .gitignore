@@ -1,0 +1,83 @@
+# C++ objects and libs
+*.slo
+*.lo
+*.o
+*.a
+*.la
+*.lai
+*.so
+*.so.*
+*.dll
+*.exe
+*.lib
+*.dylib
+
+# Vendor library loaded at runtime
+!/tarsier/pzm/sdk_4.4.1/ComApi/x64/libComApi.so.1
+
+# Qt and qmake build output
+build/
+build-*/
+/tarsier/tarsier
+object_script.*.Release
+object_script.*.Debug
+*_plugin_import.cpp
+.qmake.cache
+.qmake.stash
+*.pro.user
+*.pro.user.*
+*.qbs.user
+*.qbs.user.*
+*.moc
+moc_*.cpp
+moc_*.h
+qrc_*.cpp
+ui_*.h
+*.qmlc
+*.jsc
+Makefile
+Makefile.Debug
+Makefile.Release
+*.qm
+*.prl
+
+# Qt unit tests
+target_wrapper.*
+
+# QtCreator
+.qtcreator/
+.qtc_clangd/
+*.autosave
+
+# QtCreator Qml
+*.qmlproject.user
+*.qmlproject.user.*
+
+# QtCreator CMake
+CMakeLists.txt.user*
+
+# QtCreator compilation database
+compile_commands.json
+
+# QtCreator local machine specific files for imported projects
+*creator.user*
+
+# Local Windows tools and settings
+/tarsier/nginx-1.18.0/
+/tarsier/Mysql.ini
+/tarsier/StephenConfig.ini
+
+# Detector work files, logs and captured images
+/tarsier/work_dir/*
+!/tarsier/work_dir/PZM*/
+/tarsier/work_dir/PZM*/*
+!/tarsier/work_dir/PZM*/.gitkeep
+/tarsier/pzm/tpl_path/
+/tarsier/pzm/img_path/
+tarsier_log/
+*.log
+*.aof
+*.tpl
+*.raw
+*.tif
+*.tiff

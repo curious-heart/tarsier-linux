@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<base>
+    <fpds> 
+	<fpd>
+	    <fpdname>Mars1417V3</fpdname> 
+	    <fpdworkdir>work_dir/Mars1417V3</fpdworkdir> 
+	    <fpdtriggermode>Inner/Software/PREP/FreeSync</fpdtriggermode>
+        </fpd>
+	<fpd>
+	    <fpdname>Mars1717V3</fpdname> 
+	    <fpdworkdir>work_dir/Mars1717V3</fpdworkdir> 
+	    <fpdtriggermode>Inner/Software/PREP/FreeSync</fpdtriggermode>
+        </fpd>
+	<fpd>
+	    <fpdname>PZM4343Z</fpdname> 
+	    <fpdworkdir>work_dir/PZM4343Z</fpdworkdir> 
+	    <fpdtriggermode>AED</fpdtriggermode>
+	    <host_ip>192.168.11.252</host_ip>
+        </fpd>
+	<fpd>
+	    <fpdname>PZM3543Z</fpdname> 
+	    <fpdworkdir>work_dir/PZM3543Z</fpdworkdir> 
+	    <fpdtriggermode>AED</fpdtriggermode>
+	    <host_ip>192.168.11.252</host_ip>
+        </fpd>
+    </fpds>
+
+    <exposure_opts>
+	<opt>
+	    <type>0</type> <!-- 0: auto; 1: manual-->
+	    <idx>0</idx>
+	    <title>高</title>
+	    <tubeVol>70</tubeVol>
+	    <tubeAmt>3000</tubeAmt>
+	    <dura>10</dura>
+	</opt> 
+
+	<opt>
+	    <type>0</type>
+	    <idx>1</idx>
+	    <title>中高</title>
+	    <tubeVol>70</tubeVol>
+	    <tubeAmt>3000</tubeAmt>
+	    <dura>0</dura>
+	</opt>
+
+	<opt>
+	    <type>0</type>
+	    <idx>2</idx>
+	    <title>中低</title>
+	    <tubeVol>70</tubeVol>
+	    <tubeAmt>1000</tubeAmt>
+	    <dura>0</dura>
+	</opt>
+
+	<opt>
+	    <type>0</type>
+	    <idx>3</idx>
+	    <title>低</title>
+	    <tubeVol>60</tubeVol>
+	    <tubeAmt>2000</tubeAmt>
+	    <dura>0</dura>
+	</opt>
+
+	<opt>
+	    <type>1</type>
+	    <idx>4</idx>
+	    <title>手动设置</title>
+	</opt>
+    </exposure_opts>
+</base>
