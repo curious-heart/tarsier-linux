@@ -33,19 +33,9 @@ CPZM_Fpd::CPZM_Fpd(QObject *parent, fpd_model_info_t* model, ip_intf_type_t intf
         err_str = "PZM: new QLibrary fail!!!";
         DIY_LOG(LOG_ERROR, err_str);
         m_obj_init_ok = false;
-        m_ip_set_ok = false;
         return;
     }
-    if(m_model_info)
-    {
-        m_fpd_used_if_idx = set_host_wifi_or_eth_ip_addr(IP_SET_TYPE_IPV4_FIXED, intf,
-                                                         m_model_info->host_ip);
-        m_ip_set_ok = (m_fpd_used_if_idx > 0);
-        if(!m_ip_set_ok)
-        {
-            DIY_LOG(LOG_ERROR, QString("Set host IP %1 error.").arg(m_model_info->host_ip));
-        }
-    }
+    Q_UNUSED(intf)
     m_obj_init_ok = true;
 }
 
@@ -122,18 +112,12 @@ CPZM_Fpd::~CPZM_Fpd()
     m_obj_init_ok = false;
 
     sg_curr_pzm_fpd_obj = nullptr;
-    m_ip_set_ok = false;
     m_tpl_file_ready = false;
 }
 
 bool CPZM_Fpd::pzm_fpd_obj_init_ok()
 {
     return m_obj_init_ok;
-}
-
-bool CPZM_Fpd::pzm_ip_set_ok()
-{
-    return m_ip_set_ok;
 }
 
 bool CPZM_Fpd::resolve_lib_functions()
@@ -552,17 +536,8 @@ bool CPZM_Fpd::connect_to_fpd(fpd_model_info_t* model, ip_intf_type_t intf)
         return false;
     }
 
-    if(!m_ip_set_ok)
-    {
-        m_fpd_used_if_idx = set_host_wifi_or_eth_ip_addr(IP_SET_TYPE_IPV4_FIXED, intf,
-                                                         m_model_info->host_ip);
-        m_ip_set_ok = (m_fpd_used_if_idx > 0);
-        if(!m_ip_set_ok)
-        {
-            DIY_LOG(LOG_ERROR, QString("Set host IP %1 error.").arg(m_model_info->host_ip));
-            return false;
-        }
-    }
+    if (!checkNetwork(intf))
+        return false;
 
     if(!load_library())
     {

@@ -106,6 +106,23 @@ private slots:
         dialog.reject();
     }
 
+    void networkInterfaceName()
+    {
+        QSettings ini("data/settingCfg.ini", QSettings::IniFormat);
+        ini.setValue("Fpd/interfaceName", "  enp3s0  ");
+        ini.sync();
+        SettingCfg cfg;
+        QCOMPARE(cfg.getFpdSettingCfg().interfaceName, QString("enp3s0"));
+        QVERIFY(cfg.selectFpd("PZM4343Z"));
+        cfg.writeSettingConfig(&cfg.getSystemSettingCfg(), &cfg.getFpdSettingCfg());
+        ini.sync();
+        QCOMPARE(ini.value("Fpd/interfaceName").toString(), QString("enp3s0"));
+        ini.remove("Fpd/interfaceName");
+        ini.sync();
+        cfg.readSettingConfig();
+        QVERIFY(cfg.getFpdSettingCfg().interfaceName.isEmpty());
+    }
+
     void invalidMedia()
     {
         QSettings ini("data/settingCfg.ini", QSettings::IniFormat);

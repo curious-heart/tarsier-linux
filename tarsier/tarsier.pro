@@ -22,6 +22,7 @@ SOURCES += \
     ExpoParamSettingdialog.cpp \
     common_tool_func.cpp \
     exitsystem.cpp \
+    pzm/pzm_network.cpp \
     fpdmodels.cpp \
     fpdsetting.cpp \
     globalapplication.cpp \

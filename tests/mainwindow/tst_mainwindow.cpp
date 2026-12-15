@@ -149,7 +149,7 @@ private slots:
         SettingCfg::getInstance().readBaseConfig();
         SettingCfg::getInstance().readSettingConfig();
         connections = requests = acquisitions = writes = polls = 0;
-        detectorConstructions = networkChanges = 0;
+        detectorConstructions = networkChecks = 0;
         allowRaw = allowTiff = true;
         lastWrite = lastPoll = lastTimeRead = lastParameterRead = 0;
         parameterIds.clear();
@@ -157,6 +157,90 @@ private slots:
         initOk = disconnectOk = captureDirectoryOk = true;
         delayReply = delayConnection = delayDisconnect = rejectWrite = false;
     }
+    void networkSelection()
+    {
+        QScopedValueRollback<QList<FpdNetworkInterface>> restore(testInterfaces);
+        auto &cfg = SettingCfg::getInstance();
+        QVERIFY(cfg.selectFpd("3543Z"));
+        auto *model = cfg.currentFpdModel();
+        auto &name = cfg.getFpdSettingCfg().interfaceName;
+        const auto ready = QNetworkInterface::IsUp | QNetworkInterface::IsRunning;
+        testInterfaces = {
+            {1, "wifi0", QNetworkInterface::Wifi, ready, {model->host_ip}},
+            {2, "eth0", QNetworkInterface::Ethernet, ready, {"192.0.2.1"}},
+            {3, "eth1", QNetworkInterface::Ethernet, ready, {"192.0.2.2", model->host_ip}}
+        };
+        CPZM_Fpd detector(nullptr, model, IP_INTF_ETHERNET);
+        QCOMPARE(networkChecks, 0);
+        auto attempt = [&] { return detector.connect_to_fpd(model, IP_INTF_ETHERNET); };
+        QVERIFY(attempt());
+        QCOMPARE(detector.get_fpd_used_if_idx(), 3);
+        QVERIFY(detector.disconnect_from_fpd(model));
+        testInterfaces[1].ipv4 << model->host_ip;
+        QSignalSpy errors(&detector, &CPZM_Fpd::fpdErrorOccurred);
+        auto rejected = [&](const QString &reason) {
+            QVERIFY(!attempt());
+            QVERIFY(!detector.library_loaded());
+            QCOMPARE(detector.get_fpd_used_if_idx(), -1);
+            QCOMPARE(errors.size(), 1);
+            QVERIFY(errors.takeFirst().first().toString().contains(reason));
+        };
+        rejected("interfaceName");
+        name = "eth0";
+        QVERIFY(attempt());
+        QCOMPARE(detector.get_fpd_used_if_idx(), 2);
+        QVERIFY(detector.disconnect_from_fpd(model));
+        name = "missing";
+        rejected("找不到");
+        name = "wifi0";
+        rejected("Ethernet");
+        name = "eth1";
+        testInterfaces[2].flags = QNetworkInterface::IsUp;
+        rejected("链路");
+        testInterfaces[2].flags = QNetworkInterface::IsRunning;
+        rejected("未启用");
+        testInterfaces[2].flags = ready | QNetworkInterface::IsLoopBack;
+        rejected("有效");
+        testInterfaces[2].flags = ready;
+        testInterfaces[2].ipv4.clear();
+        rejected(model->host_ip);
+        name.clear();
+        testInterfaces.clear();
+        rejected("未找到");
+    }
+
+    void networkRetry()
+    {
+        QScopedValueRollback<QList<FpdNetworkInterface>> restore(testInterfaces);
+        testInterfaces[0].ipv4.clear();
+        MainWindow window;
+        choose(window, "None");
+        choose(window, "PZM4343Z");
+        QCOMPARE(networkChecks, 0);
+        auto *button = window.findChild<QPushButton *>("connect");
+        auto *label = window.findChild<QLabel *>("IPaddr");
+        auto *detector = window.findChild<CPZM_Fpd *>();
+        QVERIFY(button && label && detector);
+        const int before = connections;
+        button->click();
+        QTRY_VERIFY(window.statusBar()->currentMessage().contains("静态 IPv4"));
+        QVERIFY(button->isEnabled());
+        QVERIFY(!detector->library_loaded());
+        QCOMPARE(label->text(), QString("IP:--"));
+        QVERIFY(window.findChild<QPushButton *>("systemSetting")->isEnabled());
+        const int reads = timeReads;
+        QVERIFY(QMetaObject::invokeMethod(&window, "onReadVoltmeterAndAmmeterTimerOutTime"));
+        QCOMPARE(timeReads, reads + 1);
+        testInterfaces[0].ipv4 << "192.168.11.252";
+        button->click();
+        QCOMPARE(networkChecks, 2);
+        QCOMPARE(connections, before);
+        QVERIFY(detector->library_loaded());
+        QCOMPARE(label->text(), QString("IP:192.168.11.252"));
+        emit detector->pzm_fpd_comm_sig(EVENT_LINKUP);
+        QTRY_VERIFY(window.findChild<QPushButton *>("exposure")->isEnabled());
+    }
+
     void missingXmlAndSparseOptions()
     {
         QFile xml("data/base.xml");
@@ -513,7 +597,7 @@ private slots:
             first.findChild<QPushButton *>("exposure")->click();
             QVERIFY(QFile::exists("data/.exposure-pending"));
         }
-        detectorConstructions = networkChanges = 0;
+        detectorConstructions = networkChecks = 0;
         SettingCfg::getInstance().readSettingConfig();
         MainWindow second;
         auto *verify = second.findChild<QPushButton *>("verifyIdle");
@@ -530,7 +614,7 @@ private slots:
         emit controller->readDataFinished({{11, 0}}, lastPoll);
         emit controller->readDataFinished({{5, 70}, {6, 3000}, {7, 500}}, lastParameterRead);
         QVERIFY(!QFile::exists("data/.exposure-pending"));
-        QCOMPARE(networkChanges, 0);
+        QCOMPARE(networkChecks, 0);
         QCOMPARE(detectorConstructions, 0);
         QVERIFY(settings->isEnabled());
         if (model != "None")

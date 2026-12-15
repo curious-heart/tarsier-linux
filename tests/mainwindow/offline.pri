@@ -8,6 +8,7 @@ QMAKE_LFLAGS += -Wl,--wrap=system
 
 SOURCES += $$PWD/offline_devices.cpp \
     $$app/mainwindow.cpp $$app/ExpoParamSettingdialog.cpp $$app/exitsystem.cpp \
+    $$app/pzm/pzm_network.cpp \
     $$app/fpdmodels.cpp $$app/fpdsetting.cpp $$app/systemsetting.cpp \
     $$app/settingcfg.cpp $$app/logger.cpp $$app/version_def.cpp \
     $$app/imagelabel.cpp $$app/imageoperation.cpp $$app/lowbatterywarning.cpp $$app/maskwidget.cpp

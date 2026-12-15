@@ -429,15 +429,6 @@ void MainWindow::InitActions(){
 
 
     //loadBrightContrastAdjuster();//使用窗宽窗位调节，取消原有的亮度对比度调节组件的加载
-    /*
-    QString info = QHostInfo::localHostName();
-    QHostInfo ip = QHostInfo::fromName(info);
-    foreach(QHostAddress addr, ip.addresses())
-    {
-        if(addr.protocol() == QAbstractSocket::IPv4Protocol)
-            ui->IPaddr->setText("IP:" + addr.toString());
-    }
-    */
     refresh_ip_addr();
 
     //加载qss
@@ -606,7 +597,6 @@ bool MainWindow::ConnectionFPD()
     if (!pzm_fpd_handler && !update_fpd_handler_on_new_model(m_curr_fpd_model))
         return false;
 
-    refresh_ip_addr();
     const auto &cfg = SettingCfg::getInstance().getFpdSettingCfg();
     // 排队中的旧连接事件不能改变新一轮连接的状态。
     const quint64 attempt = ++connectionAttempt;
@@ -621,7 +611,9 @@ bool MainWindow::ConnectionFPD()
                 if (attempt == connectionAttempt)
                     on_pzm_fpd_comm_sig(evt, sn, text);
             }, Qt::QueuedConnection);
-    if (!pzm_fpd_handler->connect_to_fpd(m_curr_fpd_model, cfg.fpd_conn_media))
+    const bool started = pzm_fpd_handler->connect_to_fpd(m_curr_fpd_model, cfg.fpd_conn_media);
+    refresh_ip_addr();
+    if (!started)
     {
         ++connectionAttempt;
         disconnect(pzm_fpd_handler, &CPZM_Fpd::pzm_fpd_comm_sig, this, nullptr);
@@ -1626,7 +1618,6 @@ bool MainWindow::update_fpd_handler_on_new_model(fpd_model_info_t* model)
     std::shared_ptr<FrameInbox> inbox;
     if (model->sid == FPD_SID_PZM_STATIC)
     {
-        // 每个型号独立初始化，不能沿用前一个型号的 IP 成功标志。
         next = new CPZM_Fpd(this, model, media);
         if (!next->pzm_fpd_obj_init_ok())
         {
@@ -1654,19 +1645,12 @@ bool MainWindow::update_fpd_handler_on_new_model(fpd_model_info_t* model)
         }, Qt::DirectConnection);
         connect(next, &CPZM_Fpd::pzm_fpd_batt_level_sig,
                 this, &MainWindow::on_pzm_fpd_fpd_batt_level_sig, Qt::QueuedConnection);
-        if (!next->pzm_ip_set_ok())
-            QMessageBox::information(this, tr("探测器"), tr("固定 IP 设置失败，请检查探测器网络连接或 IP 冲突。"));
     }
 
     detachFrameInbox();
     frameInbox = inbox;
     delete pzm_fpd_handler;
     pzm_fpd_handler = next;
-    m_cur_if_idx = -1;
-    if (next)
-        m_cur_if_idx = next->get_fpd_used_if_idx();
-    else if (media != IP_INTF_OTHER)
-        m_cur_if_idx = set_host_wifi_or_eth_ip_addr(IP_SET_TYPE_IPV4_DYNAMIC, media);
     return true;
 }
 
@@ -2152,21 +2136,8 @@ void MainWindow::onTenMinutesTimerOutTime()
 
 void MainWindow::refresh_ip_addr()
 {
-    QString ip_of_cur_if = get_ip_addr_by_if_idx(m_cur_if_idx);
-    ui->IPaddr->setText("IP:" + ip_of_cur_if);
-    DIY_LOG(LOG_INFO, QString("IP refreshed: %1").arg(ip_of_cur_if));
-    /*
-    QString info = QHostInfo::localHostName();
-    QHostInfo ip = QHostInfo::fromName(info);
-    foreach(QHostAddress addr, ip.addresses())
-    {
-        if(addr.protocol() == QAbstractSocket::IPv4Protocol)
-        {
-            ui->IPaddr->setText("IP:" + addr.toString());
-            break;
-        }
-    }
-    */
+    const bool matched = pzm_fpd_handler && pzm_fpd_handler->pzm_ip_set_ok();
+    ui->IPaddr->setText(matched ? "IP:" + m_curr_fpd_model->host_ip : "IP:--");
 }
 
 
@@ -2427,11 +2398,6 @@ void MainWindow::onPzmConnectionTimeout()
         DIY_LOG(LOG_ERROR, "PZM: connect fpd time out.");
         disconnect_works();
     }
-}
-
-void MainWindow::on_connect_pressed()
-{
-    refresh_ip_addr();
 }
 
 void MainWindow::on_shutdown_system()

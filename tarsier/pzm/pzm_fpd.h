@@ -39,7 +39,7 @@ public:
 
 private:
     bool m_obj_init_ok = false;
-    bool m_ip_set_ok = false;
+    bool checkNetwork(ip_intf_type_t media);
     bool m_com_opened = false;
     QLibrary *m_api_lib = nullptr;
     bool m_lib_loaded = false;

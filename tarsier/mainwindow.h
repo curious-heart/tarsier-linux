@@ -98,7 +98,6 @@ private slots:
 
     void on_exposureSelCombox_activated(int index);
 
-    void on_connect_pressed();
 
 public slots:
     void onKeyOrMouseEventOccurred();
@@ -239,7 +238,6 @@ private:
     //QLineEdit * m_curr_editor = nullptr;
     fpd_model_info_t* m_curr_fpd_model = nullptr; // Owned by SettingCfg.
 
-    int m_cur_if_idx = -1;
 
 };
 

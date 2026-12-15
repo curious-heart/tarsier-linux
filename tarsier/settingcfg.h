@@ -65,6 +65,7 @@ struct SystemBaseCfg{
 };
 struct FpdSettingCfg{
     int trigger = INVALID_TRIGGER_MODE;
+    QString interfaceName;
     ip_intf_type_t fpd_conn_media = IP_INTF_WIFI;
 };
 struct FpdBaseCfg{

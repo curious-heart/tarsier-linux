@@ -22,7 +22,7 @@
 
 用户在 `fd52800` 上通过 Qt Creator 构建并启动了 `tarsier/build/Desktop_Qt_5_15_2_GCC_64bit-Debug/tarsier`，已手动复制 `data/`。保留此目录和其中的运行配置。阶段 3.1 的独立构建及测试命令见文末。
 
-独立加载测试可从仓库根目录定位 `tarsier/pzm/sdk_4.4.1/ComApi/x64/libComApi.so.1`。当前 Qt Creator 运行目录没有 SDK 副本。主程序可能通过 `nmcli` 改动活动网络连接，低电量及退出路径也可能调用关机命令。仅复制配置或选择“无”都无法隔离这些操作。
+独立加载测试可从仓库根目录定位 `tarsier/pzm/sdk_4.4.1/ComApi/x64/libComApi.so.1`。当前 Qt Creator 运行目录没有 SDK 副本。阶段 3.1.1 已移除主机网络配置操作，低电量及退出路径仍可能调用关机命令。仅复制配置或选择“无”都无法隔离这些操作。
 
 ## 远端同步
 
@@ -182,3 +182,20 @@ file tarsier/pzm/sdk_4.4.1/ComApi/x64/libComApi.so.1
   done
 )
 ```
+
+## 阶段 3.1.1 探测器网络配置
+
+使用前请在操作系统中启用目标网卡，接通网线或连到正确的 Wi-Fi，手动设置静态 IPv4 地址。地址取自运行目录 `data/base.xml` 中对应型号的 `host_ip`，两款 PZM 当前均为 `192.168.11.252`，这是本机地址。程序不配置 IP、DHCP、路由或无线连接。
+
+在运行目录 `data/settingCfg.ini` 的现有 `[Fpd]` 组内设置，例如：
+
+```ini
+[Fpd]
+connectMedia=Ethernet
+interfaceName=enp3s0
+```
+
+- 将示例接口名换为 Linux 实际设备名。无线使用 `connectMedia=Wi-Fi`。配置文件在启动时读取。
+- `interfaceName` 可留空或省略。连接时自动查找唯一符合介质、启用、链路运行且具有目标 IPv4 的非回环接口。多张匹配时需要指定名称。指定后只检查该网卡。
+- 校验失败时按状态栏提示修正系统网络，再点击连接即可。界面 IP 显示最近一次连接前匹配的地址，未匹配时显示 `IP:--`。软件不判断地址分配方式，不检测探测器可达性，也不强制绑定 SDK 套接字。
+- 复验沿用上节构建及测试命令，将 `out` 改为 `$root/build/stage3.1.1`。主窗口测试以模拟网卡快照替代系统枚举，编译正式校验代码。
