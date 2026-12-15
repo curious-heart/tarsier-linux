@@ -12,6 +12,7 @@ CONFIG += c++11
 # deprecated API in order to know how to port your code away from it.
 DEFINES += QT_DEPRECATED_WARNINGS
 
+INCLUDEPATH += $$PWD/pzm/sdk_4.4.1/ComApi
 # You can also make your code fail to compile if it uses deprecated APIs.
 # In order to do so, uncomment the following line.
 # You can also select to disable deprecated APIs only up to a certain version of Qt.
@@ -58,7 +59,7 @@ HEADERS += \
     maskwidget.h \
     mycontroller.h \
     pzm/pzm_fpd.h \
-    pzm/sdk_4.1.16/ComApi/NetCom.h \
+    pzm/sdk_4.4.1/ComApi/NetCom.h \
     settingcfg.h \
     systemsetting.h \
     thirdpart/qtlocalpeer.h \
@@ -90,5 +91,3 @@ DISTFILES += \
     images/green.png \
     images/red.png \
     workdir_path
-#INCLUDEPATH += "C:\Program Files (x86)\Windows Kits\10\Include\10.0.22621.0\winrt"
-LIBS += -lpowrprof

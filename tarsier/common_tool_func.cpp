@@ -1,8 +1,5 @@
-#include <windows.h>
-
 #include "common_tool_func.h"
 #include "logger.h"
-
 
 #include <QDateTime>
 #include <QHostAddress>
@@ -10,54 +7,9 @@
 #include <QList>
 #include <QProcess>
 #include <QDir>
-
-static bool exec_external_process(QString cmd, QString cmd_args, bool as_admin = false)
-{
-    DIY_LOG(LOG_INFO, QString("exec_external_process: %1 %2, as_admin: %3")
-                      .arg(cmd, cmd_args).arg((int)as_admin));
-    bool ret = false;
-    if(!cmd.isEmpty())
-    {
-        SHELLEXECUTEINFO shellInfo;
-        memset(&shellInfo, 0, sizeof(shellInfo));
-        shellInfo.cbSize = sizeof(SHELLEXECUTEINFO);
-        shellInfo.hwnd = NULL;
-        std::wstring wlpstrstd_verb;
-        if(as_admin)
-        {
-            wlpstrstd_verb = QString("runas").toStdWString();
-        }
-        else
-        {
-            wlpstrstd_verb = QString("open").toStdWString();
-        }
-        shellInfo.lpVerb = wlpstrstd_verb.c_str();
-        std::wstring wlpstrstd_file = cmd.toStdWString();
-        shellInfo.lpFile = wlpstrstd_file.c_str();
-        std::wstring wlpstrstd_param = cmd_args.toStdWString();
-        shellInfo.lpParameters = wlpstrstd_param.c_str();
-        std::wstring wlpstrstd_currpth = QDir::currentPath().toStdWString();
-        shellInfo.lpDirectory = wlpstrstd_currpth.c_str();
-        shellInfo.nShow = SW_HIDE;
-        BOOL bRes = ::ShellExecuteEx(&shellInfo);
-        if(bRes)
-        {
-            ret = true;
-            DIY_LOG(LOG_INFO, "ShellExecuteEx ok.");
-        }
-        else
-        {
-            ret = false;
-            DWORD err = GetLastError();
-            DIY_LOG(LOG_ERROR, QString("ShellExecuteEx return false, error: %1").arg((quint64)err));
-        }
-    }
-    else
-    {
-        DIY_LOG(LOG_WARN, QString("ShellExecuteEx, cmd is empty!"));
-    }
-    return ret;
-}
+#include <QNetworkInterface>
+#include <QStringList>
+#include <QUuid>
 
 #define SYSTEM_LIB_FUNC_RET_OK 0
 
@@ -315,23 +267,155 @@ int set_host_wifi_or_eth_ip_addr(ip_set_type_t set_type, ip_intf_type_t intf_t,
     return set_if_idx;
 }
 
-bool set_host_ip_address(int if_idx, ip_set_type_t set_type, QString ip_addr, QString ip_mask,
-                         QString gw)
+// 执行 nmcli 命令
+static bool exec_nmcli(const QStringList &args, QString *output = nullptr)
 {
-    QString cmd_str = "netsh", cmd_args;
-    cmd_args= QString("interface") + " ip" + " set" + " address"
-            + QString(" %1").arg(if_idx);
-    if(IP_SET_TYPE_IPV4_DYNAMIC == set_type)
+    QProcess process;
+
+    DIY_LOG(LOG_INFO, QString("IP set cmd: nmcli %1")
+            .arg(args.join(" ")));
+
+    process.start("nmcli", args);
+
+    if (!process.waitForStarted(3000))
     {
-        cmd_args += " dhcp";
+        DIY_LOG(LOG_ERROR, process.errorString());
+        return false;
+    }
+
+    if (!process.waitForFinished(60000))
+    {
+        process.kill();
+        process.waitForFinished();
+
+        DIY_LOG(LOG_ERROR, "nmcli execution timeout!");
+        return false;
+    }
+
+    if (process.exitStatus() != QProcess::NormalExit ||
+        process.exitCode() != 0)
+    {
+        QString err = QString::fromLocal8Bit(
+                    process.readAllStandardError()).trimmed();
+
+        DIY_LOG(LOG_ERROR, QString("nmcli error: %1").arg(err));
+        return false;
+    }
+
+    if (output)
+    {
+        *output = QString::fromLocal8Bit(
+                    process.readAllStandardOutput()).trimmed();
+    }
+
+    return true;
+}
+
+bool set_host_ip_address(int if_idx, ip_set_type_t set_type,
+                         QString ip_addr, QString ip_mask, QString gw)
+{
+    // 1. 根据网卡索引获取网卡名称
+    QNetworkInterface iface =
+            QNetworkInterface::interfaceFromIndex(if_idx);
+
+    if (!iface.isValid())
+    {
+        DIY_LOG(LOG_ERROR, QString("Invalid interface index: %1")
+                .arg(if_idx));
+        return false;
+    }
+
+    QString if_name = iface.name();
+
+    // 2. 获取网卡当前使用的连接配置 UUID
+    QString uuid;
+
+    if (!exec_nmcli({"-g", "GENERAL.CON-UUID",
+                     "device", "show", if_name}, &uuid))
+    {
+        return false;
+    }
+
+    if (QUuid(uuid).isNull())
+    {
+        DIY_LOG(LOG_ERROR, QString("No active connection: %1")
+                .arg(if_name));
+        return false;
+    }
+
+    // 3. 构造 IP 配置命令
+    QStringList args;
+
+    args << "connection" << "modify" << "uuid" << uuid;
+
+    if (IP_SET_TYPE_IPV4_DYNAMIC == set_type)
+    {
+        // DHCP 动态获取 IP，清除原有静态地址和网关
+        args << "ipv4.method"    << "auto"
+             << "ipv4.addresses" << ""
+             << "ipv4.gateway"   << "";
     }
     else
     {
-        cmd_args += QString(" static") + " " + ip_addr + " " + ip_mask + " " + gw;
+        // 检查 IPv4 地址
+        QHostAddress addr(ip_addr);
+        QHostAddress mask(ip_mask);
+
+        if (addr.protocol() != QAbstractSocket::IPv4Protocol ||
+            mask.protocol() != QAbstractSocket::IPv4Protocol)
+        {
+            DIY_LOG(LOG_ERROR, "Invalid IPv4 address or netmask!");
+            return false;
+        }
+
+        // 将点分十进制子网掩码转换为前缀长度
+        QNetworkAddressEntry entry;
+        entry.setIp(addr);
+        entry.setNetmask(mask);
+
+        int prefix = entry.prefixLength();
+
+        if (prefix < 0 || prefix > 32)
+        {
+            DIY_LOG(LOG_ERROR, "Invalid subnet mask!");
+            return false;
+        }
+
+        // 允许不设置默认网关
+        gw = gw.trimmed();
+
+        if (gw == "0.0.0.0")
+            gw.clear();
+
+        if (!gw.isEmpty() &&
+            QHostAddress(gw).protocol() != QAbstractSocket::IPv4Protocol)
+        {
+            DIY_LOG(LOG_ERROR, "Invalid gateway!");
+            return false;
+        }
+
+        QString address = QString("%1/%2")
+                .arg(addr.toString()).arg(prefix);
+
+        args << "ipv4.method"    << "manual"
+             << "ipv4.addresses" << address
+             << "ipv4.gateway"   << gw;
     }
-    DIY_LOG(LOG_INFO, QString("IP set cmd: %1").arg(cmd_str + cmd_args));
-    bool exec_ret = exec_external_process(cmd_str, cmd_args, true);
-    if(exec_ret)
+
+    // 4. 修改连接配置
+    if (!exec_nmcli(args))
+    {
+        DIY_LOG(LOG_ERROR, "Modify connection failed!");
+        return false;
+    }
+
+    // 5. 重新激活连接，使配置立即生效
+    bool exec_ret = exec_nmcli({"--wait", "45",
+                                "connection", "up",
+                                "uuid", uuid,
+                                "ifname", if_name});
+
+    if (exec_ret)
     {
         DIY_LOG(LOG_INFO, "Set host ip address ok.");
     }
@@ -339,13 +423,8 @@ bool set_host_ip_address(int if_idx, ip_set_type_t set_type, QString ip_addr, QS
     {
         DIY_LOG(LOG_ERROR, "Set host ip address error!");
     }
-    return exec_ret;
 
-    /*
-    int sys_call_ret = system((cmd_str + cmd_args).toUtf8());
-    DIY_LOG(LOG_INFO, QString("set IP cmd ret: %1").arg(sys_call_ret));
-    return (SYSTEM_LIB_FUNC_RET_OK == sys_call_ret);
-    */
+    return exec_ret;
 }
 
 /*not used now*/

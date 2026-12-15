@@ -2,7 +2,7 @@
 #define PZM_FPD_H
 
 #include "common_tool_func.h"
-#include "pzm/sdk_4.1.16/ComApi/NetCom.h"
+#include "NetCom.h"
 #include "../fpdmodels.h"
 #include <QObject>
 #include <QLibrary>
@@ -83,15 +83,15 @@ public:
     int get_fpd_used_if_idx() {return m_fpd_used_if_idx;}
 
     /*Callback functions*/
-    static BOOL WINAPI FuncLinkCallBack(char nEvent); /*EVENT_LINKUP*/
-    static BOOL WINAPI FuncLinkexCallBack(char npara); /*EVENT_LINKUPEX*/
-    static BOOL WINAPI FuncBreakCallBack(char npara); /*EVENT_LINKDOWNEX*/
-    static BOOL WINAPI FuncBreakexCallBack(char npara); /*EVENT_LINKDOWNEX*/
-    static BOOL WINAPI FuncHeartBeatCallBack(char nEvent); /*EVENT_HEARTBEAT*/
-    static BOOL WINAPI FuncHeartBeatexCallBack(char nEvent); /*EVENT_HEARTBEATEX*/
-    static BOOL WINAPI FuncImageCallBack(char nEvent); /*EVENT_IMAGEVALID*/
-    static BOOL WINAPI FuncCmdEndCallBack(char nEvent); /*EVENT_CMDEND*/
-    static BOOL WINAPI FuncAEDAxCallBack(char nEvent); /*EVENT_AED_A1 and EVENT_AED_A2*/
+    static BOOL FuncLinkCallBack(INT16 nEvent); /*EVENT_LINKUP*/
+    static BOOL FuncLinkexCallBack(INT16 npara); /*EVENT_LINKUPEX*/
+    static BOOL FuncBreakCallBack(INT16 npara); /*EVENT_LINKDOWNEX*/
+    static BOOL FuncBreakexCallBack(INT16 npara); /*EVENT_LINKDOWNEX*/
+    static BOOL FuncHeartBeatCallBack(INT16 nEvent); /*EVENT_HEARTBEAT*/
+    static BOOL FuncHeartBeatexCallBack(INT16 nEvent); /*EVENT_HEARTBEATEX*/
+    static BOOL FuncImageCallBack(INT16 nEvent); /*EVENT_IMAGEVALID*/
+    static BOOL FuncCmdEndCallBack(INT16 nEvent); /*EVENT_CMDEND*/
+    static BOOL FuncAEDAxCallBack(INT16 nEvent); /*EVENT_AED_A1 and EVENT_AED_A2*/
 
 private:
     bool m_obj_init_ok = false;

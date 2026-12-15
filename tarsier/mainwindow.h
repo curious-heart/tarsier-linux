@@ -63,7 +63,6 @@ private slots:
     void onReadVoltmeterAndAmmeterTimerOutTime();
     void onReadBatteryLevelTimerOutTime();
     void onReadChargeStateTimerOutTime();
-    void onCheckSleepAndShutdownTimerOutTime();
     void onImageCreateFinshed(QImage *img,QString imageNum, ImageOperation::img_op_type_t op_t/* = ImageOperation::IMG_OP_ROTATE_R_90*/);
     void on_exitSystem_clicked();
     void onQDialogClosed();
@@ -207,7 +206,6 @@ private:
     QImage * showImg;
     //QImage * showImgTemp;
     QDateTime timestamp;
-    QTimer * checkSleepAndShutdownTimer;
     bool sleepState;
     int voltageList[13]={2500, 3500, 3680, 3700, 3730, 3770, 3790, 3820, 3870, 3930, 4000, 4080, 4200};
     int batteryLevelList[13]={0, 5, 10, 15, 20, 30, 40, 50, 60, 70, 80, 90, 100};

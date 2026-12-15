@@ -9,12 +9,12 @@ class ImageOperation : public QObject
     Q_OBJECT
 public:
     explicit ImageOperation(QObject *parent = nullptr);
-    typedef enum _img_op_type_t
+    enum img_op_type_t
     {
         IMG_OP_NONE = 0,
         IMG_OP_ROTATE_R_90,
         IMG_OP_ROTATE_L_90,
-    }img_op_type_t;
+    };
     Q_ENUM(img_op_type_t);
 
 signals:

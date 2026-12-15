@@ -41,7 +41,6 @@ CPZM_Fpd::CPZM_Fpd(QObject *parent, fpd_model_info_t* model, ip_intf_type_t intf
         m_fpd_used_if_idx = set_host_wifi_or_eth_ip_addr(IP_SET_TYPE_IPV4_FIXED, intf,
                                                          m_model_info->host_ip);
         m_ip_set_ok = (m_fpd_used_if_idx > 0);
-        //m_ip_set_ok = set_host_ip_address(IP_INTF_WIFI, IP_SET_TYPE_IPV4_FIXED, m_model_info->host_ip);
         if(!m_ip_set_ok)
         {
             DIY_LOG(LOG_ERROR, QString("Set host IP %1 error.").arg(m_model_info->host_ip));
@@ -240,7 +239,7 @@ bool CPZM_Fpd::reg_pzm_callbacks()
         return FALSE;\
     }\
 
-BOOL CPZM_Fpd::FuncLinkCallBack(char nEvent)
+BOOL CPZM_Fpd::FuncLinkCallBack(INT16 nEvent)
 {/*EVENT_LINKUP*/
     DIY_LOG(LOG_INFO, QString("PZM: FuncLinkCallBack(%1)").arg((int)nEvent));
     if(sg_curr_pzm_fpd_obj)
@@ -260,7 +259,7 @@ BOOL CPZM_Fpd::FuncLinkCallBack(char nEvent)
     PZM_HANDLER_NOT_EXIST();
 }
 
-BOOL CPZM_Fpd::FuncLinkexCallBack(char npara)
+BOOL CPZM_Fpd::FuncLinkexCallBack(INT16 npara)
 {/*EVENT_LINKUPEX*/
     DIY_LOG(LOG_INFO, QString("PZM: FuncLinkexCallBack(%1)").arg((int)npara));
     if(sg_curr_pzm_fpd_obj)
@@ -276,7 +275,7 @@ BOOL CPZM_Fpd::FuncLinkexCallBack(char npara)
     PZM_HANDLER_NOT_EXIST();
 }
 
-BOOL CPZM_Fpd::FuncBreakCallBack(char npara)
+BOOL CPZM_Fpd::FuncBreakCallBack(INT16 npara)
 {/*EVENT_LINKDOWN*/
     DIY_LOG(LOG_INFO, QString("PZM: FuncBreakCallBack(%1)").arg(npara));
     if(sg_curr_pzm_fpd_obj)
@@ -291,7 +290,7 @@ BOOL CPZM_Fpd::FuncBreakCallBack(char npara)
     PZM_HANDLER_NOT_EXIST();
 }
 
-BOOL CPZM_Fpd::FuncBreakexCallBack(char npara)
+BOOL CPZM_Fpd::FuncBreakexCallBack(INT16 npara)
 {/*EVENT_LINKDOWNEX*/
     //This is "link broken down" event, not "closed" event. When normal close, this event is not released.
 
@@ -308,7 +307,7 @@ BOOL CPZM_Fpd::FuncBreakexCallBack(char npara)
     PZM_HANDLER_NOT_EXIST();
 }
 
-BOOL WINAPI CPZM_Fpd::FuncHeartBeatCallBack(char nEvent)
+BOOL CPZM_Fpd::FuncHeartBeatCallBack(INT16 nEvent)
 {/*EVENT_HEARTBEAT*/
      //from the doc, this cb is called every 500ms. But it seems not very accurate...
     static const int PZM_HB_INTERMAL = 2 * 5 * 10;
@@ -377,7 +376,7 @@ BOOL WINAPI CPZM_Fpd::FuncHeartBeatCallBack(char nEvent)
     PZM_HANDLER_NOT_EXIST();
 }
 
-BOOL WINAPI CPZM_Fpd::FuncHeartBeatexCallBack(char npara)
+BOOL CPZM_Fpd::FuncHeartBeatexCallBack(INT16 npara)
 {/*EVENT_HEARTBEATEX*/
     DIY_LOG(LOG_INFO, QString("PZM: FuncHeartBeatexCallBack(%1)").arg(npara));
     if(sg_curr_pzm_fpd_obj)
@@ -389,7 +388,7 @@ BOOL WINAPI CPZM_Fpd::FuncHeartBeatexCallBack(char npara)
 
 #define PX_BITS_TO_BYTES(p) (((p)%8)==0 ? ((p)/8) : (((p)-((p)%8)/8) + 1));
 
-BOOL WINAPI CPZM_Fpd::FuncImageCallBack(char nEvent)
+BOOL CPZM_Fpd::FuncImageCallBack(INT16 nEvent)
 {/*EVENT_IMAGEVALID*/
     DIY_LOG(LOG_INFO, QString("PZM: FuncImageCallBack(%1)").arg((int)nEvent));
     if(sg_curr_pzm_fpd_obj)
@@ -437,7 +436,7 @@ BOOL WINAPI CPZM_Fpd::FuncImageCallBack(char nEvent)
     PZM_HANDLER_NOT_EXIST();
 }
 
-BOOL WINAPI CPZM_Fpd::FuncCmdEndCallBack(char cmd)
+BOOL CPZM_Fpd::FuncCmdEndCallBack(INT16 cmd)
 {/*EVENT_CMDEND*/
     DIY_LOG(LOG_INFO, QString("PZM: FuncCmdEndCallBack(%1)").arg((int)cmd));
     if(sg_curr_pzm_fpd_obj)
@@ -447,7 +446,7 @@ BOOL WINAPI CPZM_Fpd::FuncCmdEndCallBack(char cmd)
     PZM_HANDLER_NOT_EXIST();
 }
 
-BOOL WINAPI CPZM_Fpd::FuncAEDAxCallBack(char nEvent)
+BOOL CPZM_Fpd::FuncAEDAxCallBack(INT16 nEvent)
 {/*EVENT_AED_A1*/
     QString e_str = (EVENT_AED_A1 == nEvent) ? "EVENT_AED_A1" : "EVENT_AED_A2";
     DIY_LOG(LOG_INFO, QString("event: %1, %2").arg(nEvent).arg(e_str));

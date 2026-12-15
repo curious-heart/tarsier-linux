@@ -20,7 +20,6 @@
 #include <utility>
 #include <QKeyEvent>
 #include <QDebug>
-#include <powrprof.h>
 #include <QFileDialog>
 #include <QSlider>
 #include <QMessageBox>
@@ -306,7 +305,6 @@ MainWindow::MainWindow(QWidget *parent)
     readVoltmeterAndAmmeterTimer=new QTimer(this);
     readBatteryLevelTimer=new QTimer(this);
     readChargeStateTimer=new QTimer(this);
-    checkSleepAndShutdownTimer=new QTimer(this);
     tenMinutesTimer=new QTimer(this);
 
     m_pzm_conn_timer = new QTimer(this);
@@ -511,11 +509,6 @@ void MainWindow::InitActions(){
     setup_exposure_options_combox();
 
     timestamp=QDateTime::currentDateTime();
-    connect(checkSleepAndShutdownTimer, &QTimer::timeout, this, &MainWindow::onCheckSleepAndShutdownTimerOutTime);
-    if(!checkSleepAndShutdownTimer->isActive()){
-        checkSleepAndShutdownTimer->setInterval(5*1000);
-        checkSleepAndShutdownTimer->start();
-    }
     auto &cfg = SettingCfg::getInstance();
     const auto &system = cfg.getSystemSettingCfg();
     if (!cfg.baseConfigValid())
@@ -1496,31 +1489,6 @@ void MainWindow::onReadBatteryLevelTimerOutTime(){
 void MainWindow::onReadChargeStateTimerOutTime(){
     int serverAddress=SettingCfg::getInstance().getSystemSettingCfg().serverAddress;
     controller->readData(Enm_Controller_Address::State,1,serverAddress);//读取充能状态
-}
-
-
-/**
- * @brief MainWindow::onCheckSleepAndShutdownTimerOutTime 定时器超时检查睡眠和关机时间是否超时
- */
-void MainWindow::onCheckSleepAndShutdownTimerOutTime(){
-    QDateTime currentTime= QDateTime::currentDateTime();//获取当前时间
-    QString sleepTime=SettingCfg::getInstance().getSystemSettingCfg().sleepTime;
-    QString shutdownTime=SettingCfg::getInstance().getSystemSettingCfg().shutdownTime;
-    if(sleepTime!="off"){
-        int st=sleepTime.toInt();
-        if(!sleepState && timestamp.secsTo(currentTime)>(st*60)){
-            //qDebug()<<"==进入睡眠模式==";
-            //SetSystemPowerState(false,true);
-            sleepState=SetSuspendState(true,true,false);
-        }
-    }
-    if(shutdownTime!="off"){
-        int st=shutdownTime.toInt();
-        if(timestamp.secsTo(currentTime)>(st*60)){
-            //qDebug()<<"==自动关机==";
-            system("shutdown -s -t 00");
-        }
-    }
 }
 
 
