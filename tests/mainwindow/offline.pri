@@ -23,3 +23,5 @@ RESOURCES += $$app/source.qrc
 SOURCES += $$app/dr/dr_parameters.cpp
 SOURCES += $$app/image/image_frame.cpp $$app/image/frame_storage.cpp $$app/image/frame_receiver.cpp
 HEADERS += $$app/image/image_frame.h $$app/image/frame_storage.h $$app/image/frame_receiver.h
+SOURCES += $$app/dr/dr_controller.cpp
+HEADERS += $$app/dr/dr_controller.h

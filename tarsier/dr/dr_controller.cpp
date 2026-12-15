@@ -1,0 +1,93 @@
+#include "dr_controller.h"
+#include "dr_registers.h"
+#include "../mycontroller.h"
+
+namespace {
+DrController::DeviceState decodeState(quint16 value)
+{
+    using Status = DrController::DeviceState;
+    switch (value)
+    {
+    case 0: return Status::Normal;
+    case 1: return Status::HighTemperature;
+    case 2: return Status::LowTemperature;
+    case 3: return Status::InternalError;
+    case 4: return Status::LowVoltage;
+    default: return Status::Unknown;
+    }
+}
+
+// 仅用于收到电池电压的兼容路径。沿用六节电池的分段线性插值和整数截断。
+int batteryPercent(int voltage)
+{
+    struct Point { int cellVoltage; int percent; };
+    static const Point curve[] = {
+        {2500, 0}, {3500, 5}, {3680, 10}, {3700, 15}, {3730, 20}, {3770, 30},
+        {3790, 40}, {3820, 50}, {3870, 60}, {3930, 70}, {4000, 80}, {4080, 90}, {4200, 100}
+    };
+    Point previous = curve[0];
+    if (voltage <= previous.cellVoltage * 6)
+        return previous.percent;
+    for (const auto &point : curve)
+    {
+        if (voltage < point.cellVoltage * 6)
+            return previous.percent + (voltage - previous.cellVoltage * 6)
+                    * (point.percent - previous.percent) / ((point.cellVoltage - previous.cellVoltage) * 6);
+        previous = point;
+    }
+    return previous.percent;
+}
+}
+
+DrController::DrController(MyController &client) : QObject(&client), transport(client) {}
+
+void DrController::readState(int station)
+{
+    transport.readData(State, 1, station);
+}
+
+void DrController::readMeters(int station)
+{
+    transport.readData(Voltmeter, 2, station);
+}
+
+void DrController::readRangeStatus(int station)
+{
+    transport.readData(RangeIndicationStatus, 1, station);
+}
+
+void DrController::readBatteryLevel(int station)
+{
+    // 常规轮询直接读取下位机计算的百分比，不额外查询电压。
+    transport.readData(BatteryLevel, 1, station);
+}
+
+void DrController::readDuration(int station, quint64 requestId)
+{
+    if (requestId)
+        transport.readData(ExposureTime, 1, station, requestId);
+}
+
+void DrController::processMonitoringReply(const QMap<int, quint16> &values)
+{
+    // 保持按地址升序处理。无编号的时间、操作状态和参数回读不参与业务确认。
+    for (auto it = values.cbegin(); it != values.cend(); ++it)
+    {
+        const auto value = it.value();
+        switch (it.key())
+        {
+        case State: emit stateRead(decodeState(value)); break;
+        case Voltmeter: emit voltageRead(value); break;
+        case Ammeter: emit currentRead(value); break;
+        case RangeIndicationStatus: emit rangeStatusRead(value == 1); break;
+        case BatteryLevel: emit batteryLevelRead(value); break;
+        case BatteryVoltmeter:
+            emit batteryLevelRead(batteryPercent(value));
+            emit batteryVoltageRead(value);
+            break;
+        default: break;
+        }
+    }
+    if (values.value(BaudRate) || values.value(ServerAddress))
+        emit communicationSettingsRead(values.value(BaudRate), values.value(ServerAddress));
+}

@@ -16,6 +16,7 @@
 #include "systemsetting.h"
 #include "settingcfg.h"
 #include "mycontroller.h"
+#include "dr/dr_controller.h"
 #include "pzm/pzm_fpd.h"
 
 #include "offline_devices.h"
@@ -40,8 +41,18 @@ int MyController::DisconnectionController()
         emit modbusStateChanged(Disconnected);
     return 0;
 }
-void MyController::readData(int address, quint16, int, quint64 requestId)
+struct ReadRequest
 {
+    int address;
+    quint16 count;
+    int station;
+    quint64 id;
+};
+static QList<ReadRequest> reads;
+
+void MyController::readData(int address, quint16 count, int station, quint64 requestId)
+{
+    reads.append(ReadRequest{address, count, station, requestId});
     if (address == 7)
     {
         ++timeReads;
@@ -157,6 +168,7 @@ private slots:
         detectorConstructions = networkChecks = 0;
         allowRaw = allowTiff = true;
         lastWrite = lastPoll = lastTimeRead = lastParameterRead = 0;
+        reads.clear();
         parameterIds.clear();
         delayParameters = rejectAed = false;
         initOk = disconnectOk = captureDirectoryOk = true;
@@ -185,6 +197,72 @@ private slots:
         QTimer::singleShot(0, confirm, &QPushButton::click);
         exit->click();
         QVERIFY(!window.isVisible());
+    }
+
+    void monitoringRequests()
+    {
+        MyController transport;
+        DrController dr(transport);
+        dr.readState(17);
+        dr.readMeters(17);
+        dr.readRangeStatus(17);
+        dr.readBatteryLevel(17);
+        dr.readDuration(17, 0);
+        dr.readDuration(17, 42);
+        const QList<int> addresses{4, 8, 10, 14, 7};
+        QCOMPARE(reads.size(), addresses.size());
+        for (int i = 0; i < reads.size(); ++i)
+        {
+            QCOMPARE(reads[i].address, addresses[i]);
+            QCOMPARE(reads[i].count, quint16(i == 1 ? 2 : 1));
+            QCOMPARE(reads[i].station, 17);
+            QCOMPARE(reads[i].id, quint64(i == 4 ? 42 : 0));
+        }
+    }
+
+    void monitoringDisplay()
+    {
+        MainWindow window;
+        choose(window, "None");
+        auto *transport = window.findChild<MyController *>();
+        auto *state = window.findChild<QLabel *>("chargeState");
+        auto *range = window.findChild<QPushButton *>("range");
+        auto *duration = window.findChild<QLabel *>("exposureTimeRead");
+        const auto previous = duration->text();
+        const auto before = writes;
+        emit transport->readDataFinished({{4, 1}, {7, 700}, {8, 66}, {9, 1234}, {10, 1}, {14, 71}}, 0);
+        QCOMPARE(state->text(), QString("高温"));
+        QCOMPARE(window.findChild<QLabel *>("voltmeter")->text(), QString("66"));
+        QCOMPARE(window.findChild<QLabel *>("ammeter")->text(), QString("1234"));
+        QVERIFY(range->isChecked());
+        QCOMPARE(window.findChild<QLineEdit *>("batteryLevel")->text(), QString("71%"));
+        QCOMPARE(duration->text(), previous);
+        emit transport->readDataFinished({{4, 0}, {10, 0}}, 98765);
+        QCOMPARE(state->text(), QString("高温"));
+        QVERIFY(range->isChecked());
+        emit transport->readDataFinished({{4, 0}, {10, 0}}, 0);
+        QVERIFY(state->text().isEmpty());
+        QVERIFY(!range->isChecked());
+        QCOMPARE(writes, before);
+    }
+
+    void monitoringBatteryCurve()
+    {
+        MyController transport;
+        DrController dr(transport);
+        QSignalSpy levels(&dr, &DrController::batteryLevelRead);
+        QSignalSpy voltages(&dr, &DrController::batteryVoltageRead);
+        const QList<int> cells{2400, 2500, 3500, 3600, 3680, 3700, 3730, 3770,
+                               3790, 3820, 3870, 3930, 4000, 4080, 4200, 4300};
+        const QList<int> expected{0, 0, 5, 7, 10, 15, 20, 30, 40, 50, 60, 70, 80, 90, 100, 100};
+        for (int i = 0; i < cells.size(); ++i)
+        {
+            dr.processMonitoringReply({{15, quint16(cells[i] * 6)}});
+            QCOMPARE(levels.size(), 1);
+            QCOMPARE(levels.takeFirst().first().toInt(), expected[i]);
+            QCOMPARE(voltages.size(), 1);
+            QCOMPARE(voltages.takeFirst().first().toInt(), cells[i] * 6);
+        }
     }
 
     void lowBatteryOnlyWarns()

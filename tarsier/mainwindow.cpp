@@ -32,6 +32,7 @@
 
 #include "logger.h"
 
+#include "dr/dr_controller.h"
 #include "dr/dr_registers.h"
 #include "dr/dr_parameters.h"
 
@@ -156,7 +157,8 @@ MainWindow::MainWindow(QWidget *parent)
     if (cfg.baseConfigValid() && !cfg.selectionPending() && system.communicationValid()
             && SystemSetting::interfaceAvailable(system.hvCtrlIntfName))
         m_curr_fpd_model = cfg.currentFpdModel();
-    controller=new MyController(this);
+    controller = new MyController(this);
+    drController = new DrController(*controller);
     maskWidget=new MaskWidget(this);
 
     /*set up exposure manual setting dialog parameters.*/
@@ -384,6 +386,7 @@ void MainWindow::InitActions(){
         }
         onErrorOccurred(controllerError);
     });
+    bindMonitoringDisplay();
     connect(controller,&MyController::readDataFinished,this,&MainWindow::onReadControllerDataFinished);
     connect(controller,&MyController::writeDataFinished,this,&MainWindow::onWriteControllerDataFinished);
     connect(controller,&MyController::modbusStateChanged,this,&MainWindow::onControllerConnectStateChanged);
@@ -1071,221 +1074,91 @@ void MainWindow::onReadControllerDataFinished(QMap<int, quint16> map, quint64 re
     }
     if (!parametersConfirmed || exposureState != ExposureState::Idle || fpdConnectState == ConnectError)
         return;
-    if (!requestId)
-        map.remove(ExposureTime);
-
-    quint16 exposureTime=0;//NULL;
-    //quint16 batteryVoltmeter=0;//NULL;
-    //quint16 oilBoxTemperature=0;//NULL;
-    quint16 baudRate=0;//NULL;
-    quint16 serverAddress=0;//NULL;
-    QMap<int, quint16>::Iterator iter = map.begin();
-    while (iter != map.end()) {
-        switch (iter.key()) {
-        case Enm_Controller_Address::BaudRate://波特率
-        {
-            baudRate=iter.value();
-        }
-            break;
-        case Enm_Controller_Address::ServerAddress://设备地址
-        {
-            serverAddress=iter.value();
-        }
-            break;
-
-        case Enm_Controller_Address::ExposureTime://曝光时间低位
-        {
-            exposureTime=iter.value();
-            const int index = DrParameters::monitoringIndex(exposureTime);
-            if (index < 0)
-            {
-                DIY_LOG(LOG_WARN, QString("无法匹配回读时间 %1 ms").arg(exposureTime));
-                parameterFailure();
-                return;
-            }
-            if (SettingCfg::getInstance().getSystemSettingCfg().exposureTimeIndex != index && canWriteParameters())
-            {
-                SystemSettingCfg &ssc=SettingCfg::getInstance().getSystemSettingCfg();
-                // 设备回读只同步本地配置和显示，避免把旧参数写回下位机。
-                const int previous = ssc.exposureTimeIndex;
-                ssc.exposureTimeIndex = index;
-                if (!update_exposureSelCombox_to_manual())
-                {
-                    ssc.exposureTimeIndex = previous;
-                    parameterFailure();
-                    return;
-                }
-                update_exposure_parameters_display_on_main();
-            }
-
-            ui->exposureTimeRead->setText(QString("%1").arg(exposureTime));
-        }
-            break;
-        case Enm_Controller_Address::Voltmeter://管电压
-        {
-            ui->voltmeter->setText(QString("%1").arg(iter.value()));
-        }
-            break;
-        case Enm_Controller_Address::Ammeter://管电流
-        {
-            ui->ammeter->setText(QString("%1").arg(iter.value()));
-        }
-            break;
-        case Enm_Controller_Address::RangeIndicationStatus://范围指示状态
-        {
-            //                if(rangeStatus!=iter.value()){//状态发生改变
-            //                    rangeStatus=iter.value();
-            //                    if(rangeStatus==1){
-            //                        statusBar()->showMessage("范围指示已启动", 5000);
-            //                        ui->range->setEnabled(false);
-            //                    }else{
-            //                        statusBar()->showMessage("范围指示已停止", 5000);
-            //                        ui->range->setEnabled(true);
-            //                    }
-            //                }
-            if(iter.value()==1){
-                ui->range->setChecked(true);
-                ui->range->setStyleSheet("border-image: url(:/images/range-able-check.png)");
-                statusBar()->showMessage("范围指示已启动", 5000);
-            }else{
-                ui->range->setChecked(false);
-                ui->range->setStyleSheet("border-image: url(:/images/range-able.png)");
-                statusBar()->showMessage("范围指示已停止", 5000);
-            }
-        }
-            break;
-        case Enm_Controller_Address::RangeIndicationStart://范围指示启动
-        {}
-            break;
-        case Enm_Controller_Address::ExposureStart://曝光启动
-        {}
-            break;
-        case Enm_Controller_Address::BatteryLevel://电池电量   使用下位计算的电量
-        {
-            DIY_LOG(LOG_INFO, QString("DR battery level: %1").arg(iter.value()));
-            ui->batteryLevel->setText(QString("%1%").arg(iter.value()));//上位计算
-            if(iter.value()<=100 && iter.value()>70){
-                //ui->batteryLevel->setStyleSheet("QProgressBar::chunk{background:#90EE90}");
-                ui->batteryLevel->setStyleSheet("border-image: url(:/images/electric-green.png)");
-            }else if(iter.value()<=70 && iter.value()>20){
-                //ui->batteryLevel->setStyleSheet("QProgressBar::chunk{background:#FFA500}");
-                ui->batteryLevel->setStyleSheet("border-image: url(:/images/electric-orange.png)");
-            }else if(iter.value()<=20/* && iter.value()>=0*/){
-                //ui->batteryLevel->setStyleSheet("QProgressBar::chunk{background:#FF0000}");
-                ui->batteryLevel->setStyleSheet("border-image: url(:/images/electric-red.png)");
-            }
-        }
-            break;
-
-        case Enm_Controller_Address::BatteryVoltmeter://电池电压   可上位计算电量
-        {
-            DIY_LOG(LOG_INFO, QString("BatteryVoltmeter: %1").arg(iter.value()));
-            //int batteryLevel=0;
-            int i=0;
-            int index=-1;
-            while(i<13){
-                if(iter.value()>=(voltageList[i] * 6)){
-                    //batteryLevel=batteryLevelList[i];
-                    index=i;
-                }
-                i++;
-            }
-            int batteryVal=0;
-            if(index>-1 && index<12){
-                int startV=voltageList[index] * 6;
-                int endV=voltageList[index+1] * 6;
-                int startL=batteryLevelList[index];
-                int endL=batteryLevelList[index+1];
-                // startV 和 endV 已经是六节电池的总电压。
-                batteryVal = startL + (iter.value() - startV) * (endL - startL) / (endV - startV);
-            }else if(index==12){
-                batteryVal=100;
-            }
-
-            //ui->batteryLevel->setValue(iter.value());
-            ui->batteryLevel->setText(QString("%1%").arg(batteryVal));
-            if(batteryVal<=100 && batteryVal>70){
-                //ui->batteryLevel->setStyleSheet("QProgressBar::chunk{background:#90EE90}");
-                ui->batteryLevel->setStyleSheet("border-image: url(:/images/electric-green.png)");
-            }else if(batteryVal<=70 && batteryVal>20){
-                //ui->batteryLevel->setStyleSheet("QProgressBar::chunk{background:#FFA500}");
-                ui->batteryLevel->setStyleSheet("border-image: url(:/images/electric-orange.png)");
-            }else if(batteryVal<=20 && batteryVal>=0){
-                //ui->batteryLevel->setStyleSheet("QProgressBar::chunk{background:#FF0000}");
-                ui->batteryLevel->setStyleSheet("border-image: url(:/images/electric-red.png)");
-            }
-            if (SettingCfg::getInstance().getSystemSettingCfg().isAutoOff)
-                lowBatteryWarning->updateVoltage(iter.value());
-        }
-            break;
-
-        case Enm_Controller_Address::OilBoxTemperature://油盒温度低位
-        {
-            //oilBoxTemperature=iter.value();
-        }
-            break;
-        case Enm_Controller_Address::State://充能状态
-        {
-
-            if(iter.value() == 0){//正常
-                ui->chargeState->setStyleSheet("border-image: url(:/images/green.png)");
-                ui->chargeState->setText("");
-            }else{
-                ui->chargeState->setStyleSheet("border-image: url(:/images/red.png)");
-                switch(iter.value())
-                {
-                case 0:
-                    ui->chargeState->setText("");
-                    break;
-                case 1:
-                    ui->chargeState->setText("高温");
-                    break;
-                case 2:
-                    ui->chargeState->setText("低温");
-                    break;
-                case 3:
-                    ui->chargeState->setText("内部错误");
-                    break;
-                case 4:
-                    ui->chargeState->setText("电压低");
-                    break;
-                }
-
-            }
-        }
-            break;
-        default:
-            break;
-        }
-        ++iter;
-    }
-    //    if(exposureTimeHigh && exposureTimeLow){
-    //        quint32 sum = (exposureTimeHigh << 16)+(exposureTimeLow & 0xFFFF);
-    //        float exposureTime=*((float*)&sum);
-    //    }
-    //    if(batteryVoltmeterHigh && batteryVoltmeterLow){
-    //        quint32 sum = (batteryVoltmeterHigh << 16)+(batteryVoltmeterLow & 0xFFFF);
-    //        float batteryVoltmeter=*((float*)&sum);
-    //    }
-    //    if(oilBoxTemperatureHigh && oilBoxTemperatureLow){
-    //        quint32 sum = (oilBoxTemperatureHigh << 16)+(oilBoxTemperatureLow & 0xFFFF);
-    //        float oilBoxTemperature=*((float*)&sum);
-    //    }
-
-    if(baudRate || serverAddress){
-        SystemSettingCfg &ssc=SettingCfg::getInstance().getSystemSettingCfg();
-        //FpdSettingCfg &fsc=SettingCfg::getInstance().getFpdSettingCfg();
-        if(baudRate){
-            ssc.serialBaudRate=baudRate;
-        }
-        if(serverAddress){
-            ssc.serverAddress=serverAddress;
-        }
-        //SettingCfg::getInstance().writeSettingConfig(&ssc,&fsc);
-        SettingCfg::getInstance().writeSettingConfig(&ssc, nullptr);
-    }
+    if (requestId)
+        applyDurationRead(map.value(ExposureTime));
+    else
+        drController->processMonitoringReply(map);
 }
 
+void MainWindow::applyDurationRead(quint16 milliseconds)
+{
+    const int index = DrParameters::monitoringIndex(milliseconds);
+    if (index < 0)
+    {
+        DIY_LOG(LOG_WARN, QString("无法匹配回读时间 %1 ms").arg(milliseconds));
+        parameterFailure();
+        return;
+    }
+    auto &cfg = SettingCfg::getInstance().getSystemSettingCfg();
+    if (cfg.exposureTimeIndex != index && canWriteParameters())
+    {
+        // 设备回读只同步本地配置和显示，避免把旧参数写回下位机。
+        const int previous = cfg.exposureTimeIndex;
+        cfg.exposureTimeIndex = index;
+        if (!update_exposureSelCombox_to_manual())
+        {
+            cfg.exposureTimeIndex = previous;
+            parameterFailure();
+            return;
+        }
+        update_exposure_parameters_display_on_main();
+    }
+    ui->exposureTimeRead->setText(QString::number(milliseconds));
+}
+
+void MainWindow::bindMonitoringDisplay()
+{
+    using Status = DrController::DeviceState;
+    connect(drController, &DrController::stateRead, this, [this](Status state) {
+        ui->chargeState->setStyleSheet(state == Status::Normal
+                ? "border-image: url(:/images/green.png)" : "border-image: url(:/images/red.png)");
+        switch (state)
+        {
+        case Status::Normal: ui->chargeState->setText(""); break;
+        case Status::HighTemperature: ui->chargeState->setText(tr("高温")); break;
+        case Status::LowTemperature: ui->chargeState->setText(tr("低温")); break;
+        case Status::InternalError: ui->chargeState->setText(tr("内部错误")); break;
+        case Status::LowVoltage: ui->chargeState->setText(tr("电压低")); break;
+        case Status::Unknown: break; // 沿用原界面行为，红色提示并保留原文字。
+        }
+    });
+    connect(drController, &DrController::voltageRead, this, [this](quint16 value) {
+        ui->voltmeter->setText(QString::number(value));
+    });
+    connect(drController, &DrController::currentRead, this, [this](quint16 value) {
+        ui->ammeter->setText(QString::number(value));
+    });
+    connect(drController, &DrController::rangeStatusRead, this, [this](bool active) {
+        ui->range->setChecked(active);
+        ui->range->setStyleSheet(active ? "border-image: url(:/images/range-able-check.png)"
+                                       : "border-image: url(:/images/range-able.png)");
+        statusBar()->showMessage(active ? tr("范围指示已启动") : tr("范围指示已停止"), 5000);
+    });
+    connect(drController, &DrController::batteryLevelRead, this, [this](int level) {
+        DIY_LOG(LOG_INFO, QString("DR battery level: %1").arg(level));
+        ui->batteryLevel->setText(QString("%1%").arg(level));
+        if (level <= 20)
+            ui->batteryLevel->setStyleSheet("border-image: url(:/images/electric-red.png)");
+        else if (level <= 70)
+            ui->batteryLevel->setStyleSheet("border-image: url(:/images/electric-orange.png)");
+        else if (level <= 100)
+            ui->batteryLevel->setStyleSheet("border-image: url(:/images/electric-green.png)");
+    });
+    connect(drController, &DrController::batteryVoltageRead, this, [this](quint16 voltage) {
+        DIY_LOG(LOG_INFO, QString("BatteryVoltmeter: %1").arg(voltage));
+        if (SettingCfg::getInstance().getSystemSettingCfg().isAutoOff)
+            lowBatteryWarning->updateVoltage(voltage);
+    });
+    connect(drController, &DrController::communicationSettingsRead, this,
+            [](quint16 baudRate, quint16 station) {
+        auto &cfg = SettingCfg::getInstance().getSystemSettingCfg();
+        if (baudRate)
+            cfg.serialBaudRate = baudRate;
+        if (station)
+            cfg.serverAddress = station;
+        SettingCfg::getInstance().writeSettingConfig(&cfg, nullptr);
+    });
+}
 
 /**
  * @brief MainWindow::on_exposure_clicked 曝光按钮槽函数
@@ -1335,7 +1208,7 @@ void MainWindow::onReadExposureStatusTimerOutTime(){
  */
 void MainWindow::onReadRangeStatusTimerOutTime(){
     int serverAddress=SettingCfg::getInstance().getSystemSettingCfg().serverAddress;
-    controller->readData(Enm_Controller_Address::RangeIndicationStatus,1,serverAddress);
+    drController->readRangeStatus(serverAddress);
 }
 
 
@@ -1344,11 +1217,11 @@ void MainWindow::onReadRangeStatusTimerOutTime(){
  */
 void MainWindow::onReadVoltmeterAndAmmeterTimerOutTime(){
     int serverAddress=SettingCfg::getInstance().getSystemSettingCfg().serverAddress;
-    controller->readData(Enm_Controller_Address::Voltmeter,2,serverAddress);//读取电流电压
+    drController->readMeters(serverAddress);//读取电流电压
     if (!timeReadId && canWriteParameters() && parametersConfirmed)
     {
         timeReadId = ++nextRequestId;
-        controller->readData(ExposureTime, 1, serverAddress, timeReadId);
+        drController->readDuration(serverAddress, timeReadId);
     }
 }
 
@@ -1358,7 +1231,7 @@ void MainWindow::onReadVoltmeterAndAmmeterTimerOutTime(){
  */
 void MainWindow::onReadBatteryLevelTimerOutTime(){
     int serverAddress=SettingCfg::getInstance().getSystemSettingCfg().serverAddress;
-    controller->readData(Enm_Controller_Address::BatteryLevel,1,serverAddress);//读取电池电量
+    drController->readBatteryLevel(serverAddress);//读取电池电量
 }
 
 /**
@@ -1366,7 +1239,7 @@ void MainWindow::onReadBatteryLevelTimerOutTime(){
  */
 void MainWindow::onReadChargeStateTimerOutTime(){
     int serverAddress=SettingCfg::getInstance().getSystemSettingCfg().serverAddress;
-    controller->readData(Enm_Controller_Address::State,1,serverAddress);//读取充能状态
+    drController->readState(serverAddress);//读取充能状态
 }
 
 
@@ -1599,7 +1472,7 @@ void MainWindow::startControllerMonitoring()
     readChargeStateTimer->start(1000);
     if (ui->range->isChecked())
         readRangeStatusTimer->start(1000);
-    controller->readData(Enm_Controller_Address::BatteryLevel, 1, ssc.serverAddress);
+    drController->readBatteryLevel(ssc.serverAddress);
 }
 
 /**

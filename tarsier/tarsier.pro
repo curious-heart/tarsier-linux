@@ -106,3 +106,5 @@ SOURCES += dr/dr_parameters.cpp
 HEADERS += dr/dr_parameters.h dr/dr_registers.h
 SOURCES += image/image_frame.cpp image/frame_storage.cpp image/frame_receiver.cpp
 HEADERS += image/image_frame.h image/frame_storage.h image/frame_receiver.h
+SOURCES += dr/dr_controller.cpp
+HEADERS += dr/dr_controller.h

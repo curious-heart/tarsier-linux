@@ -31,6 +31,7 @@ struct FrameTag;
 class ImageFrame;
 class FrameStorage;
 class CPZM_Fpd;
+class DrController;
 class MyController;
 class SystemSetting;
 class ExitSystem;
@@ -119,6 +120,8 @@ private:
     bool canEditParameters() const;
     bool canWriteParameters() const;
     void initializeController();
+    void bindMonitoringDisplay();
+    void applyDurationRead(quint16 milliseconds);
     void startControllerMonitoring();
     void stopControllerMonitoring();
     void parameterFailure();
@@ -176,6 +179,7 @@ private:
     QPushButton *verifyIdleButton;
     quint64 connectionAttempt = 0;
     MyController *controller;
+    DrController *drController;
     SystemSetting *systemSetting;
     ExitSystem *exitSystem;
     FpdSetting *fpdSetting;
@@ -189,8 +193,6 @@ private:
     QTimer * readChargeStateTimer;
     QTimer * m_pzm_conn_timer;
     CPZM_Fpd *pzm_fpd_handler = nullptr;
-    int voltageList[13]={2500, 3500, 3680, 3700, 3730, 3770, 3790, 3820, 3870, 3930, 4000, 4080, 4200};
-    int batteryLevelList[13]={0, 5, 10, 15, 20, 30, 40, 50, 60, 70, 80, 90, 100};
     QPushButton *rotateButton;
     QPushButton *wwwlButton;
     QPushButton *antiColorButton;
