@@ -7,6 +7,8 @@ bool CPZM_Fpd::pzm_ip_set_ok()
     return m_fpd_used_if_idx > 0;
 }
 
+// 每次连接重新枚举本机接口。指定名称时不回退到其他网卡，未指定时要求唯一匹配。
+// 这里只核对介质、链路和本机 IPv4。COM_Open(nullptr) 未绑定接口，实际出口取决于 SDK 和路由。
 bool CPZM_Fpd::checkNetwork(ip_intf_type_t media)
 {
     m_fpd_used_if_idx = -1;

@@ -28,12 +28,18 @@
     X(COM_TplPathSet) \
     X(COM_Uninit)
 
+/**
+ * @brief 从 NetCom.h 推导函数指针类型，避免手写签名与 Linux SDK 声明不一致。
+ * 注册接口的事件编号为 CHAR，回调函数的入参为 INT16，二者需分别遵循厂商声明。
+ * 调用方负责保持动态库已加载，并在卸载前停止回调、清空函数表。
+ */
 struct PzmApi
 {
 #define PZM_DECLARE(name) decltype(&name) fn_##name = nullptr;
     PZM_REQUIRED_API(PZM_DECLARE)
 #undef PZM_DECLARE
 
+    /** 全部符号解析成功后才替换当前表。失败时 error 指出首个缺失符号。 */
     bool resolve(QLibrary &library, QString &error)
     {
         error.clear();

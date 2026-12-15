@@ -24,6 +24,8 @@ struct CallbackGate
 CallbackGate gate;
 thread_local int callbackDepth = 0;
 
+// 每个获准进入的回调持有一个栈对象，提前返回也会递减计数。
+// active 统计所有线程，callbackDepth 仅检测当前线程是否正处于回调内。
 class Callback
 {
     Q_DISABLE_COPY(Callback)
@@ -241,6 +243,7 @@ BOOL CPZM_Fpd::FuncImageCallBack(INT16)
         DIY_LOG(LOG_ERROR, QString("PZM: unsupported image %1x%2, %3 bits").arg(w).arg(h).arg(bits));
         return FALSE;
     }
+    // 这里计算的是预期长度。usPix 含义、行跨度和实际写入长度仍需厂商或实机确认。
     const qint64 bytes = qint64(w) * h * (bits / 8);
     std::unique_ptr<CHAR[]> pixels(new (std::nothrow) CHAR[bytes]());
     if (!pixels || !self->m_api.fn_COM_GetImage(pixels.get()))
@@ -310,6 +313,7 @@ void CPZM_Fpd::install_tpl(const QString &serial)
         QMutexLocker lock(&m_statusMutex);
         m_pendingTemplate.clear();
     }
+    // 沿用已有 gain.tpl 时跳过下载的策略。SDK 是否自动加载已有模板仍待实机确认。
     if (!mkpth_if_not_exists(directory) || QFile::exists(directory + "/gain.tpl"))
         return;
     QByteArray path = directory.toUtf8();
@@ -342,6 +346,7 @@ bool CPZM_Fpd::connect_to_fpd(fpd_model_info_t* model, ip_intf_type_t intf)
         }
         gate.owner = this;
     }
+    // 占用 SDK 后统一回滚。只有 Init 成功才执行 Uninit，Open 失败时不调用 Close。
     auto fail = [this, model](const QString &step) {
         const bool clean = disconnect_from_fpd(model);
         emit fpdErrorOccurred(clean ? tr("探测器连接失败：%1").arg(step)
@@ -400,6 +405,7 @@ bool CPZM_Fpd::disconnect_from_fpd(fpd_model_info_t* /*model*/)
     }
 
     // Close / Uninit 也可能同步回调。此处入口已关闭，不持有入口锁。
+    // 等待仅覆盖已进入的回调，真实 SDK 返回后是否仍会产生迟到事件待实机验证。
     const bool closed = !m_com_opened || m_api.fn_COM_Close();
     m_com_opened = false;
     const bool uninitialized = !m_initialized || m_api.fn_COM_Uninit();

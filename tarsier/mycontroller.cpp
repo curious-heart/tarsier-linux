@@ -35,6 +35,7 @@ int MyController::ConnectionController()
     const auto &cfg = SettingCfg::getInstance().getSystemSettingCfg();
     if (closing || modbusDevice || !cfg.communicationValid())
         return 1;
+    // 每次连接新建客户端。回调捕获代次，避免旧定时器或旧回复干扰重连后的同地址请求。
     const auto session = ++generation;
     if (cfg.hvCtrlIntfName == gs_hvCtrlIntfName_NIC)
     {
@@ -85,7 +86,8 @@ void MyController::closeSession(bool insideBackend)
 {
     if (!modbusDevice || closing)
         return;
-    // 显式取消（含主窗口超时）立即清队列。底层自身的错误通知须先离开 Qt 回调栈。
+    // 先让旧代次失效。错误通知或回复槽内可能重入断开逻辑，此时延迟到下一轮
+    // 事件循环再释放客户端，避免在 Qt 处理报文期间销毁它。其余取消立即清队列。
     closing = true;
     ++generation;
     if (!insideBackend)
@@ -121,7 +123,8 @@ void MyController::readData(int address, quint16 size, int serverAddress, quint6
     if (!closing && modbusDevice && modbusDevice->state() == QModbusDevice::ConnectedState
             && serverAddress >= 1 && serverAddress <= 247 && !pendingReads.contains(address))
     {
-        // 只有带事务编号的 TCP 后台读允许配置重试。RTU 超时后必须隔离会话。
+        // 仅 TCP 后台读（业务 requestId 为 0）使用配置重试。TCP 报文自带事务号。
+        // RTU 和带业务编号的关键读都不重试。提交后立即恢复默认值，避免影响下一请求。
         auto *client = modbusDevice;
         if (!requestId && qobject_cast<QModbusTcpClient *>(client))
             client->setNumberOfRetries(SettingCfg::getInstance().getSystemSettingCfg().numberOfRetries);
@@ -145,6 +148,7 @@ void MyController::readData(int address, quint16 size, int serverAddress, quint6
         QScopedValueRollback<bool> guard(deliveringReply, true);
         if (session != generation)
             return;
+        // 必须先核对代次，否则旧回复可能清掉新会话中同地址的在途标记。
         pendingReads.remove(address);
         QMap<int, quint16> values;
         const auto unit = reply->result();
