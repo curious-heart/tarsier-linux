@@ -164,12 +164,10 @@
     width:155px;
     border-image: url(:/images/exit-cancel.png);
 }
-#exitShutdown{
-    height:54px;
-    width:155px;
-    border-image: url(:/images/exit-shutdown.png);
+#exitHint{
+    font: 12pt;
+    color: #475569;
 }
-
 
 #SystemSetting{
     height:370px;
@@ -260,17 +258,13 @@ QRadioButton::indicator::checked {
     width:590px;
     background-color: rgb(255, 255, 255);
 }
-#label_promptMsg1,#label_promptMsg2{
-    font: 22pt "黑体";
+#label_promptMsg1{
+    font: bold 20pt;
+    color: #a32424;
 }
-#lineEdit_shutDownTime{
-    font: 22pt "黑体";
-    border:1px solid #FFFFFF;
-}
-#pushButton_nowShutDown{
-    height:54px;
-    width:155px;
-    border-image: url(:/images/warning-nowshutdown.png);
+#batteryHint{
+    font: 13pt;
+    color: #475569;
 }
 #pushButton_tenMinutesLater{
     height:54px;

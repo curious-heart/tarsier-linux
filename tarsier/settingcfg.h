@@ -53,8 +53,6 @@ struct SystemSettingCfg{
     int isAutoOff=0;
     QString fpdName; // Empty until selected. "None" is an explicit choice.
     QString fpdWorkDir="";
-    QString sleepTime="off";
-    QString shutdownTime="off";
     QString imageDir="";
     int currExposureOpt = DEF_CURR_EXPOSURE_OPT;
     bool communicationValid() const;

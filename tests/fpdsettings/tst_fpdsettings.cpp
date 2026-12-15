@@ -97,13 +97,41 @@ private slots:
         QVERIFY(names && sleep && cancel);
         dialog.show();
         names->setCurrentText("无");
-        sleep->setCurrentText("10");
+        QVERIFY(!sleep->isEnabled());
         cancel->click();
         QVERIFY(!dialog.applySelection());
         dialog.show();
         QCOMPARE(names->currentText(), QString("PZM3543Z"));
-        QCOMPARE(sleep->currentText(), cfg.getSystemSettingCfg().sleepTime);
+        QCOMPARE(sleep->currentText(), QString("暂不支持"));
         dialog.reject();
+    }
+
+    void unsupportedPowerOptions()
+    {
+        QSettings ini("data/settingCfg.ini", QSettings::IniFormat);
+        ini.setValue("System/sleepTime", "10");
+        ini.setValue("System/shutdownTime", "30");
+        ini.setValue("System/hvCtrlIntfName", "NIC");
+        ini.setValue("Fpd/fpdName", "None");
+        ini.sync();
+        auto &cfg = SettingCfg::getInstance();
+        cfg.readSettingConfig();
+        SystemSetting dialog;
+        dialog.show();
+        for (auto name : {"sleepTime", "shutdownTime"})
+        {
+            auto *box = dialog.findChild<QComboBox *>(name);
+            QVERIFY(box && !box->isEnabled());
+            QCOMPARE(box->count(), 1);
+            QCOMPARE(box->currentText(), QString("暂不支持"));
+        }
+        dialog.findChild<QPushButton *>("sysOk")->click();
+        QVERIFY(dialog.applySelection());
+        cfg.confirmSelection();
+        cfg.writeSettingConfig(&cfg.getSystemSettingCfg(), &cfg.getFpdSettingCfg());
+        ini.sync();
+        QCOMPARE(ini.value("System/sleepTime").toString(), QString("10"));
+        QCOMPARE(ini.value("System/shutdownTime").toString(), QString("30"));
     }
 
     void networkInterfaceName()

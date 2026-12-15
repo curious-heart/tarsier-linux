@@ -9,7 +9,6 @@
 #include "maskwidget.h"
 #include "common_tool_func.h"
 #include "imageoperation.h"
-#include <QDateTime>
 #include <QSaveFile>
 #include <QCloseEvent>
 #include <QHBoxLayout>
@@ -28,7 +27,6 @@
 #include <QJsonObject>
 #include <QWebSocketServer>
 #include <QWebSocket>
-#include <QHostInfo>
 #include <QStyle>
 #include <QSignalBlocker>
 #include <QMouseEvent>
@@ -55,7 +53,6 @@ enum Enm_Controller_Address
     BatteryLevel = 14,                  //电池电量
     BatteryVoltmeter = 15,
     OilBoxTemperature = 16,             //电池电压高位
-    Poweroff = 17,							//17 关机请求
     Fixpos = 18, 								//18 油盒温度低位
     Fixval = 19, 								//19 充能状态
     Workstatus = 20,						//20充能状态
@@ -305,7 +302,6 @@ MainWindow::MainWindow(QWidget *parent)
     readVoltmeterAndAmmeterTimer=new QTimer(this);
     readBatteryLevelTimer=new QTimer(this);
     readChargeStateTimer=new QTimer(this);
-    tenMinutesTimer=new QTimer(this);
 
     m_pzm_conn_timer = new QTimer(this);
     m_pzm_conn_timer->setSingleShot(true);
@@ -315,7 +311,6 @@ MainWindow::MainWindow(QWidget *parent)
     //    mTCPServer = new QTcpServer();
     //    mTCPSocket=new QTcpSocket();
     mWebSocketServer=new QWebSocketServer("WebSocketServer",QWebSocketServer::NonSecureMode, this);
-    sleepState=false;
     imageShowState=false;
     //dDriveState=false;
     InitActions();
@@ -464,8 +459,6 @@ void MainWindow::InitActions(){
     ui->ammeter->setText(QString("%1").arg(0));
     ui->exposureTimeRead->setText(QString("%1").arg(0));
     connect(fpdSetting, &FpdSetting::maskWidgetClosed, this,&MainWindow::onQDialogClosed);
-    connect(exitSystem, &ExitSystem::maskWidgetClosed, this,&MainWindow::onQDialogClosed);
-    connect(exitSystem, &ExitSystem::shutdown_system, this,&MainWindow::on_shutdown_system);
     connect(expo_param_setting, &QDialog::finished, this, [this] {
         editingManual = false;
         maskWidget->close();
@@ -477,8 +470,6 @@ void MainWindow::InitActions(){
     connect(expo_param_setting, &ExpoParamSettingDialog::userInputDone,
             this, &MainWindow::on_exposureUserInputDone);
 
-    connect(lowBatteryWarning, &LowBatteryWarning::maskWidgetClosed, this,&MainWindow::onQDialogClosed);
-    connect(lowBatteryWarning, &LowBatteryWarning::tenMinutesTimerStarted, this,&MainWindow::onTenMinutesTimerStarted);
 
     connect(controller,&MyController::modbusErrorOccurred,this,&MainWindow::onErrorOccurred);
     connect(controller,&MyController::readDataFinished,this,&MainWindow::onReadControllerDataFinished);
@@ -490,7 +481,6 @@ void MainWindow::InitActions(){
     connect(readVoltmeterAndAmmeterTimer, &QTimer::timeout, this, &MainWindow::onReadVoltmeterAndAmmeterTimerOutTime);
     connect(readBatteryLevelTimer, &QTimer::timeout, this, &MainWindow::onReadBatteryLevelTimerOutTime);
     connect(readChargeStateTimer, &QTimer::timeout, this, &MainWindow::onReadChargeStateTimerOutTime);
-    connect(tenMinutesTimer, &QTimer::timeout, this, &MainWindow::onTenMinutesTimerOutTime);
     connect(m_pzm_conn_timer, &QTimer::timeout, this, &MainWindow::onPzmConnectionTimeout);
 
     connect(imageOperation,&ImageOperation::imageCreateFinshed,this,&MainWindow::onImageCreateFinshed);
@@ -504,7 +494,6 @@ void MainWindow::InitActions(){
     /*setup exposure user options combox.*/
     setup_exposure_options_combox();
 
-    timestamp=QDateTime::currentDateTime();
     auto &cfg = SettingCfg::getInstance();
     const auto &system = cfg.getSystemSettingCfg();
     if (!cfg.baseConfigValid())
@@ -1035,6 +1024,7 @@ void MainWindow::onControllerConnectStateChanged(int state)
     if (state == Disconnected || state == Disconnecting || state == ConnectError)
     {
         stopControllerMonitoring();
+        lowBatteryWarning->resetWarning();
         timeReadId = 0;
         discardTimeRead = false;
         if (!parameterWrites.isEmpty())
@@ -1311,7 +1301,8 @@ void MainWindow::onReadControllerDataFinished(QMap<int, quint16> map, quint64 re
                 int endV=voltageList[index+1] * 6;
                 int startL=batteryLevelList[index];
                 int endL=batteryLevelList[index+1];
-                batteryVal=startL+((iter.value()-startV*6)/((endV-startV)*6/(float)(endL-startL)));
+                // startV 和 endV 已经是六节电池的总电压。
+                batteryVal = startL + (iter.value() - startV) * (endL - startL) / (endV - startV);
             }else if(index==12){
                 batteryVal=100;
             }
@@ -1328,23 +1319,8 @@ void MainWindow::onReadControllerDataFinished(QMap<int, quint16> map, quint64 re
                 //ui->batteryLevel->setStyleSheet("QProgressBar::chunk{background:#FF0000}");
                 ui->batteryLevel->setStyleSheet("border-image: url(:/images/electric-red.png)");
             }
-            SystemSettingCfg &ssc=SettingCfg::getInstance().getSystemSettingCfg();
-            if(!ssc.isAutoOff)
-                break;
-            if(iter.value()>(3200*6) && iter.value()<=(3700*6)){
-                //对于3.7v低电量提示
-                if(!promptState){
-                    promptState=true;
-                    maskWidget->show();
-                    lowBatteryWarning->startShutdownTimer();
-                    lowBatteryWarning->exec();
-                }
-            }else if(iter.value()<=(3200*6)){
-                //低于3.2v强制关机
-                system("shutdown -s -t 00");
-                this->close();
-            }
-
+            if (SettingCfg::getInstance().getSystemSettingCfg().isAutoOff)
+                lowBatteryWarning->updateVoltage(iter.value());
         }
             break;
 
@@ -1544,19 +1520,13 @@ void MainWindow::onImageCreateFinshed(QImage *passedin_img,QString imageNum, Ima
     //ui->ImageNum->setText("SN:" + imageNum);
 }
 
-void MainWindow::onKeyOrMouseEventOccurred(){
-    //qDebug()<<"==key Or Mouse==";
-    timestamp=QDateTime::currentDateTime();//时间戳重置为当前操作时间
-    sleepState=false;
-}
-
-/**
- * @brief MainWindow::on_exitSystem_clicked 点击退出按钮
- */
 void MainWindow::on_exitSystem_clicked()
 {
     maskWidget->show();
-    exitSystem->exec();
+    const bool confirmed = exitSystem->exec() == QDialog::Accepted;
+    maskWidget->close();
+    if (confirmed)
+        close();
 }
 
 /**
@@ -2123,30 +2093,6 @@ void MainWindow::refresh_fpd_battery_display(int fpdbatteryVal)
         ui->fpdbatteryLevel->setStyleSheet("border-image: url(:/images/electric-red.png)");
     }
 }
-/**
- * @brief MainWindow::onTenMinutesTimerStarted 开始倒计时10分钟
- */
-void MainWindow::onTenMinutesTimerStarted()
-{
-    if(!tenMinutesTimer->isActive()){
-        tenMinutesTimer->setInterval(10*60*1000);
-        tenMinutesTimer->start();
-    }
-}
-
-/**
- * @brief MainWindow::onTenMinutesTimerOutTime 10分钟后触发
- */
-void MainWindow::onTenMinutesTimerOutTime()
-{
-    if(tenMinutesTimer->isActive()){
-        tenMinutesTimer->stop();
-    }
-    maskWidget->show();
-    lowBatteryWarning->startShutdownTimer();
-    lowBatteryWarning->exec();
-}
-
 void MainWindow::refresh_ip_addr()
 {
     const bool matched = pzm_fpd_handler && pzm_fpd_handler->pzm_ip_set_ok();
@@ -2411,11 +2357,4 @@ void MainWindow::onPzmConnectionTimeout()
         DIY_LOG(LOG_ERROR, "PZM: connect fpd time out.");
         disconnect_works();
     }
-}
-
-void MainWindow::on_shutdown_system()
-{
-    DIY_LOG(LOG_INFO, "Receive shutdown signal.");
-    if (close())
-        QCoreApplication::instance()->exit(MAIN_WINDOWN_NORMAL_CLOSE_AND_SHUTDOWN_SYS);
 }

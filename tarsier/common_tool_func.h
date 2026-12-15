@@ -28,10 +28,6 @@ QList<FpdNetworkInterface> fpdNetworkInterfaces();
 
 bool mkpth_if_not_exists(QString &pth_str);
 
-#define DEF_SHUTDOWN_WAIT_TIME 3
-/*return the shutdown command line.*/
-QString shutdown_system(QString reason_str = "", int wait_time = DEF_SHUTDOWN_WAIT_TIME);
-
 #define ROUNDUP_UINT16_TO_10(x) ((quint16)(((quint16)(((x) + 5) / 10)) * 10))
 #define ARRAY_COUNT(a) (sizeof((a)) / sizeof((a)[0]))
 #endif // COMMON_TOOL_FUNC_H

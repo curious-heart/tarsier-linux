@@ -35,7 +35,6 @@
         <file>images/yarn.png</file>
         <file>images/exit-cancel.png</file>
         <file>images/exit-ok.png</file>
-        <file>images/exit-shutdown.png</file>
         <file>images/range-able-check.png</file>
         <file>images/down.png</file>
         <file>images/left.png</file>
@@ -44,7 +43,6 @@
         <file>images/saveImage-disable.png</file>
         <file>images/up.png</file>
         <file>images/warning-notprompt.png</file>
-        <file>images/warning-nowshutdown.png</file>
         <file>images/warning-tenminutes.png</file>
         <file>images/invert.png</file>
         <file>images/invert_checked.png</file>

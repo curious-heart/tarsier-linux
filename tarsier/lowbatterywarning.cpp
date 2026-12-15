@@ -1,92 +1,60 @@
 #include "lowbatterywarning.h"
 #include "ui_lowbatterywarning.h"
-#include <QDebug>
 
-LowBatteryWarning::LowBatteryWarning(QWidget *parent) :
-    QDialog(parent),
-    ui(new Ui::LowBatteryWarning)
+LowBatteryWarning::LowBatteryWarning(QWidget *parent)
+    : QDialog(parent), ui(new Ui::LowBatteryWarning)
 {
     ui->setupUi(this);
-    this->setWindowFlags(Qt::Dialog|Qt::FramelessWindowHint);
-    this->setFixedSize(590, 302);
-    p=parent;
-    ui->pushButton_notPrompt->setText(NULL);
-    ui->pushButton_nowShutDown->setText(NULL);
-    ui->pushButton_tenMinutesLater->setText(NULL);
-    time=10;
-    ui->lineEdit_shutDownTime->setText(QString("%1").arg(time));
-    shutdownTimer=new QTimer(this);
-    connect(shutdownTimer, &QTimer::timeout, this, &LowBatteryWarning::onShutdownTimerOutTime);
+    setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint);
+    setFixedSize(590, 302);
+    ui->pushButton_notPrompt->setAccessibleName(ui->pushButton_notPrompt->text());
+    ui->pushButton_tenMinutesLater->setAccessibleName(ui->pushButton_tenMinutesLater->text());
+    ui->pushButton_notPrompt->setText({});
+    ui->pushButton_tenMinutesLater->setText({});
+    reminder.setSingleShot(true);
+    reminder.setInterval(10 * 60 * 1000);
+    connect(&reminder, &QTimer::timeout, this, &QDialog::open);
+    connect(ui->pushButton_tenMinutesLater, &QPushButton::clicked, this, [this] {
+        reminder.start();
+        accept();
+    });
+    connect(ui->pushButton_notPrompt, &QPushButton::clicked, this, &QDialog::reject);
 }
 
 LowBatteryWarning::~LowBatteryWarning()
 {
-    if(shutdownTimer->isActive()){
-        shutdownTimer->stop();
-    }
-    delete shutdownTimer;
     delete ui;
 }
 
-/**
- * @brief LowBatteryWarning::startShutdownTimer 启动定时器
- */
-void LowBatteryWarning::startShutdownTimer()
+void LowBatteryWarning::resetWarning()
 {
-    time=10;
-    ui->lineEdit_shutDownTime->setText(QString("%1").arg(time));
-    if(!shutdownTimer->isActive()){
-        shutdownTimer->setInterval(1000);
-        shutdownTimer->start();
+    reminder.stop();
+    level = Level::Normal;
+    if (isVisible())
+        reject();
+}
+
+void LowBatteryWarning::updateVoltage(quint16 millivolts)
+{
+    // 沿用原有六节电池的电压阈值。仅提示，不退出程序或控制操作系统。
+    if (millivolts > 3700 * 6)
+    {
+        resetWarning();
+        return;
     }
-}
 
-/**
- * @brief LowBatteryWarning::on_pushButton_nowShutDown_clicked 立即关机
- */
-void LowBatteryWarning::on_pushButton_nowShutDown_clicked()
-{
-    //TODO
-    //qDebug()<<"已经关机";
-    system("shutdown -s -t 00");
-    this->close();
-    p->close();
-}
-
-/**
- * @brief LowBatteryWarning::on_pushButton_tenMinutesLater_clicked  十分钟后提示
- */
-void LowBatteryWarning::on_pushButton_tenMinutesLater_clicked()
-{
-    if(shutdownTimer->isActive()){
-        shutdownTimer->stop();
-    }
-    this->close();
-    emit maskWidgetClosed();
-    emit tenMinutesTimerStarted();
-}
-
-/**
- * @brief LowBatteryWarning::on_pushButton_notPrompt_clicked 不再提示
- */
-void LowBatteryWarning::on_pushButton_notPrompt_clicked()
-{
-    if(shutdownTimer->isActive()){
-        shutdownTimer->stop();
-    }
-    this->close();
-    emit maskWidgetClosed();
-}
-
-/**
- * @brief LowBatteryWarning::onShutdownTimerOutTime 一秒更新一次倒计时数据
- */
-void LowBatteryWarning::onShutdownTimerOutTime()
-{
-    time--;
-    if(time>0){
-        ui->lineEdit_shutDownTime->setText(QString("%1").arg(time));
-    }else{
-        on_pushButton_nowShutDown_clicked();
+    const Level next = millivolts <= 3200 * 6 ? Level::Critical : Level::Low;
+    if (next == level)
+        return;
+    const bool escalate = next == Level::Critical;
+    const bool notify = level == Level::Normal || escalate;
+    level = next;
+    ui->label_promptMsg1->setText(escalate ? tr("电池电压过低，请立即接通电源")
+                                           : tr("电量不足，请接通电源"));
+    if (notify)
+    {
+        reminder.stop();
+        if (!isVisible())
+            open();
     }
 }

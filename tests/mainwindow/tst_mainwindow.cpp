@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <thread>
 #include "mainwindow.h"
+#include "exitsystem.h"
+#include "maskwidget.h"
 #include "imagelabel.h"
 #include "systemsetting.h"
 #include "settingcfg.h"
@@ -157,6 +159,74 @@ private slots:
         initOk = disconnectOk = captureDirectoryOk = true;
         delayReply = delayConnection = delayDisconnect = rejectWrite = false;
     }
+    void exitOnlyClosesApplication()
+    {
+        MainWindow window;
+        window.show();
+        auto *dialog = window.findChild<ExitSystem *>();
+        auto *exit = window.findChild<QPushButton *>("exitSystem");
+        QVERIFY(dialog && exit);
+        QVERIFY(!dialog->findChild<QPushButton *>("exitShutdown"));
+        QVERIFY(dialog->findChild<QLabel *>("exitHint")->text().contains("仅关闭程序"));
+        auto *cancel = dialog->findChild<QPushButton *>("exitCancel");
+        auto *confirm = dialog->findChild<QPushButton *>("exitOk");
+        QVERIFY(cancel && confirm);
+        QTimer::singleShot(0, cancel, &QPushButton::click);
+        exit->click();
+        QVERIFY(window.isVisible());
+        QVERIFY(!window.findChild<MaskWidget *>()->isVisible());
+        QTimer::singleShot(0, dialog, &QDialog::reject);
+        exit->click();
+        QVERIFY(window.isVisible());
+        QVERIFY(!window.findChild<MaskWidget *>()->isVisible());
+        QTimer::singleShot(0, confirm, &QPushButton::click);
+        exit->click();
+        QVERIFY(!window.isVisible());
+    }
+
+    void lowBatteryOnlyWarns()
+    {
+        MainWindow window;
+        choose(window, "None");
+        window.show();
+        auto *controller = window.findChild<MyController *>();
+        auto *warning = window.findChild<LowBatteryWarning *>();
+        QVERIFY(controller && warning);
+        QVERIFY(!warning->findChild<QPushButton *>("pushButton_nowShutDown"));
+        QVERIFY(!warning->findChild<QLineEdit *>("lineEdit_shutDownTime"));
+        auto *later = warning->findChild<QPushButton *>("pushButton_tenMinutesLater");
+        auto *dismiss = warning->findChild<QPushButton *>("pushButton_notPrompt");
+        QVERIFY(later && dismiss);
+        auto voltage = [controller](quint16 value) {
+            emit controller->readDataFinished({{15, value}}, 0);
+        };
+        auto &cfg = SettingCfg::getInstance().getSystemSettingCfg();
+        cfg.isAutoOff = 0;
+        voltage(3200 * 6);
+        QVERIFY(!warning->isVisible());
+        cfg.isAutoOff = 1;
+        voltage(3700 * 6);
+        QVERIFY(warning->isVisible());
+        QCOMPARE(window.findChild<QLineEdit *>("batteryLevel")->text(), QString("15%"));
+        later->click();
+        voltage(3600 * 6);
+        QCOMPARE(window.findChild<QLineEdit *>("batteryLevel")->text(), QString("7%"));
+        QVERIFY(!warning->isVisible());
+        voltage(3200 * 6);
+        QVERIFY(warning->isVisible());
+        QVERIFY(warning->findChild<QLabel *>("label_promptMsg1")->text().contains("立即"));
+        QVERIFY(warning->findChild<QLabel *>("batteryHint")->text().contains("不会自动关机"));
+        dismiss->click();
+        voltage(3100 * 6);
+        QVERIFY(!warning->isVisible());
+        voltage(3800 * 6);
+        voltage(3100 * 6);
+        QVERIFY(warning->isVisible());
+        emit controller->modbusStateChanged(Disconnected);
+        QVERIFY(!warning->isVisible());
+        QVERIFY(window.isVisible());
+    }
+
     void networkSelection()
     {
         QScopedValueRollback<QList<FpdNetworkInterface>> restore(testInterfaces);

@@ -22,7 +22,7 @@
 
 用户在 `fd52800` 上通过 Qt Creator 构建并启动了 `tarsier/build/Desktop_Qt_5_15_2_GCC_64bit-Debug/tarsier`，已手动复制 `data/`。保留此目录和其中的运行配置。阶段 3.1 的独立构建及测试命令见文末。
 
-独立加载测试可从仓库根目录定位 `tarsier/pzm/sdk_4.4.1/ComApi/x64/libComApi.so.1`。阶段 3.3 前的 Qt Creator 运行目录没有 SDK 副本。重新运行 qmake 并构建后自动补齐，详见文末。阶段 3.1.1 已移除主机网络配置操作，低电量及退出路径仍可能调用关机命令。仅复制配置或选择“无”都无法隔离这些操作。
+独立加载测试可从仓库根目录定位 `tarsier/pzm/sdk_4.4.1/ComApi/x64/libComApi.so.1`。阶段 3.3 前的 Qt Creator 运行目录没有 SDK 副本。重新运行 qmake 并构建后自动补齐，详见文末。阶段 3.1.1 已移除主机网络配置操作，阶段 4 已移除关机和休眠操作。选择“无”仍可连接下位机，离线验证需要单独隔离设备。
 
 ## 远端同步
 
@@ -250,3 +250,9 @@ Qt Creator 使用 Desktop Qt 5.15.2 GCC 64bit，重新运行 qmake 并构建即�
 可在已生成 Makefile 的主工程目录执行 `make deploy-runtime` 单独补齐文件。每次构建都会执行一次部署检查，未改源码时不会因此重新链接。由于该检查依赖 FORCE，主工程的 `make -q` 即使无需重新链接也会返回 1，可用 `make -n` 查看待执行命令。普通 `make clean` 保留运行文件，删除整个构建目录会删除其中的运行数据，清理前请备份。系统级安装和 Qt 依赖打包留到阶段 8。
 
 从仓库根目录运行 `bash tests/pzmapi/test-deployment.sh`。脚本在 `build/` 下新建并清理专用临时目录，验证自定义 DESTDIR、首次及重复构建、缺失配置补齐、库更新、清理重建、跨目录启动及部署副本的加载和卸载。只运行测试程序，不启动正式应用或调用真实 SDK 函数。
+
+## 阶段 4 Linux 电源功能边界及复测
+
+- 退出确认只关闭 Tarsier，仍受未保存原图保护。需要关机或休眠时请使用操作系统功能。系统设置两项时间均禁用并显示“暂不支持”，旧 INI 的 `System/sleepTime`、`System/shutdownTime` 不再读取或改写。
+- 原 `RtuSerial/isAutoOff=1` 仅控制收到电池电压数据时的提醒，默认 0。普通轮询读取电量百分比（寄存器 14），不额外请求电压（寄存器 15）。百分比仍按原规则显示颜色。收到电压时沿用原有阈值，低电压提示可延后十分钟；更低一级立即提示。电压恢复或控制器断开后清除提醒。
+- 采用阶段 3.1 的目录外构建命令，将输出目录改为 `build/stage4`，套件列表为 `tarsier fpdsettings mainwindow mycontroller mainwindowcontroller pzmapi pzmlifecycle`，主程序仅构建。两个控制器套件需要回环监听权限。可在主窗口测试目录执行 `QT_QPA_PLATFORM=offscreen ./tst_mainwindow exitOnlyClosesApplication lowBatteryOnlyWarns`，在设置测试目录执行 `QT_QPA_PLATFORM=offscreen ./tst_fpdsettings unsupportedPowerOptions`。

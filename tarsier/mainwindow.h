@@ -6,7 +6,6 @@
 #include <QList>
 #include <QMap>
 #include <QTimer>
-#include <QDateTime>
 #include <QSlider>
 #include <QTcpServer>
 #include <QPushButton>
@@ -39,13 +38,6 @@ class MaskWidget;
 class MainWindow : public QMainWindow
 {
     Q_OBJECT
-public:
-    typedef enum
-    {
-        MAIN_WINDOWN_NORMAL_CLOSE = 0,
-        MAIN_WINDOWN_NORMAL_CLOSE_AND_SHUTDOWN_SYS = 1,
-    }main_window_close_type_t;
-
 public:
     MainWindow(QWidget *parent = nullptr);
     ~MainWindow();
@@ -86,8 +78,6 @@ private slots:
     void onTextMessageReceived(QString message);
     void onImageLoaded();
     void onWwwlChanged(int ww,int wl);
-    void onTenMinutesTimerStarted();
-    void onTenMinutesTimerOutTime();
     void onPzmConnectionTimeout();
     void onPxInfoUpdate(QString info_str);
     void onImgInfoDisplay(QString info_str, QString img_sn);
@@ -100,7 +90,6 @@ private slots:
 
 
 public slots:
-    void onKeyOrMouseEventOccurred();
     void onWriteControllerDataFinished(int cmd_addr, bool ret, quint64 requestId);
 
 private:
@@ -123,7 +112,6 @@ private:
     QList<QByteArray> recentFrameHashes;
     void on_pzm_fpd_fpd_batt_level_sig(int bat_remain, int bat_full);
 
-    void on_shutdown_system();
     void InitActions();
     void loadBrightContrastAdjuster();
     bool ConnectionFPD();
@@ -204,8 +192,6 @@ private:
     ImageOperation *imageOperation = nullptr;
     QImage * showImg;
     //QImage * showImgTemp;
-    QDateTime timestamp;
-    bool sleepState;
     int voltageList[13]={2500, 3500, 3680, 3700, 3730, 3770, 3790, 3820, 3870, 3930, 4000, 4080, 4200};
     int batteryLevelList[13]={0, 5, 10, 15, 20, 30, 40, 50, 60, 70, 80, 90, 100};
     QPushButton *rotateButton;
@@ -231,8 +217,6 @@ private:
     //QTcpServer* mTCPServer ;
     //QTcpSocket *mTCPSocket;
     QWebSocketServer *mWebSocketServer;
-    QTimer *tenMinutesTimer;
-    bool promptState=false;      //低电量是否已经提示 true是  false否；
 
     //InputMethod * m_inp_md;
     //QLineEdit * m_curr_editor = nullptr;

@@ -113,8 +113,6 @@ void SettingCfg::readSettingConfig(){
         return ok ? value : -1;
     };
     settings.beginGroup("System");
-    cfg.sleepTime = settings.value("sleepTime", cfg.sleepTime).toString();
-    cfg.shutdownTime = settings.value("shutdownTime", cfg.shutdownTime).toString();
     cfg.imageDir = settings.value("imageDir").toString();
     cfg.hvCtrlIntfName = settings.value("hvCtrlIntfName").toString().trimmed();
     settings.endGroup();
@@ -241,8 +239,6 @@ void SettingCfg::writeSettingConfig(SystemSettingCfg * ssc, FpdSettingCfg * fsc)
     if(ssc)
     {
         settings.beginGroup("System");
-        settings.setValue("sleepTime", ssc->sleepTime);
-        settings.setValue("shutdownTime", ssc->shutdownTime);
         settings.setValue("imageDir", ssc->imageDir);
         settings.setValue("hvCtrlIntfName", ssc->hvCtrlIntfName);
         settings.endGroup();

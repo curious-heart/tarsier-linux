@@ -40,7 +40,6 @@ SOURCES += \
     thirdpart/qtlocalpeer.cpp \
     thirdpart/qtlockedfile.cpp \
     thirdpart/qtlockedfile_unix.cpp \
-    thirdpart/qtlockedfile_win.cpp \
     thirdpart/qtsingleapplication.cpp \
     thirdpart/qtsinglecoreapplication.cpp \
     version_def.cpp

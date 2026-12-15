@@ -39,11 +39,20 @@
         </font>
        </property>
        <property name="text">
-        <string>确定要退出系统吗？</string>
+        <string>确定要退出 Tarsier 吗？</string>
        </property>
        <property name="alignment">
         <set>Qt::AlignCenter</set>
        </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QLabel" name="exitHint">
+       <property name="text">
+        <string>退出仅关闭程序。如需关机，请使用 Linux 系统菜单。</string>
+       </property>
+       <property name="alignment"><set>Qt::AlignCenter</set></property>
+       <property name="wordWrap"><bool>true</bool></property>
       </widget>
      </item>
      <item>
@@ -95,26 +104,6 @@
         </spacer>
        </item>
        <item>
-        <widget class="QPushButton" name="exitShutdown">
-         <property name="text">
-          <string>关闭电脑</string>
-         </property>
-        </widget>
-       </item>
-       <item>
-        <spacer name="horizontalSpacer_4">
-         <property name="orientation">
-          <enum>Qt::Horizontal</enum>
-         </property>
-         <property name="sizeHint" stdset="0">
-          <size>
-           <width>40</width>
-           <height>20</height>
-          </size>
-         </property>
-        </spacer>
-       </item>
-       <item>
         <widget class="QPushButton" name="exitCancel">
          <property name="text">
           <string>取消</string>
@@ -154,22 +143,5 @@
   </layout>
  </widget>
  <resources/>
- <connections>
-  <connection>
-   <sender>exitCancel</sender>
-   <signal>clicked()</signal>
-   <receiver>ExitSystem</receiver>
-   <slot>close()</slot>
-   <hints>
-    <hint type="sourcelabel">
-     <x>265</x>
-     <y>185</y>
-    </hint>
-    <hint type="destinationlabel">
-     <x>199</x>
-     <y>149</y>
-    </hint>
-   </hints>
-  </connection>
- </connections>
+ <connections/>
 </ui>

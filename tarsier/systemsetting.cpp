@@ -22,21 +22,12 @@ SystemSetting::SystemSetting(QWidget *parent) :
     foreach(const QString &str,fMap.keys()){
         ui->fpdName->addItem(str,fMap.value(str));
     }
-    //添加休眠保护时间列表
-    ui->sleepTime->addItem("off",-1);
-    ui->sleepTime->addItem("1",1);
-    ui->sleepTime->addItem("3",3);
-    ui->sleepTime->addItem("5",5);
-    ui->sleepTime->addItem("10",10);
-    ui->sleepTime->addItem("15",15);
-    ui->sleepTime->addItem("20",20);
-    //添加自动关机时间列表
-    ui->shutdownTime->addItem("off",-1);
-    ui->shutdownTime->addItem("10",10);
-    ui->shutdownTime->addItem("15",15);
-    ui->shutdownTime->addItem("20",20);
-    ui->shutdownTime->addItem("25",25);
-    ui->shutdownTime->addItem("30",30);
+    for (auto *box : {ui->sleepTime, ui->shutdownTime})
+    {
+        box->addItem(tr("暂不支持"));
+        box->setEnabled(false);
+        box->setToolTip(tr("请在 Linux 系统设置中管理电源。"));
+    }
     ui->fpdName->setPlaceholderText(tr("请选择探测器"));
     connect(ui->fpdName, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, &SystemSetting::updateAcceptButton);
@@ -81,8 +72,6 @@ void SystemSetting::reloadSettings()
     ui->hvCtrlIntf->setCurrentIndex(ui->hvCtrlIntf->findText(ssc.hvCtrlIntfName));
     ui->fpdName->setCurrentIndex(ui->fpdName->findText(cfg.fpd_name_internal_to_ui(ssc.fpdName)));
     updateAcceptButton();
-    ui->sleepTime->setCurrentIndex(qMax(0, ui->sleepTime->findText(ssc.sleepTime)));
-    ui->shutdownTime->setCurrentIndex(qMax(0, ui->shutdownTime->findText(ssc.shutdownTime)));
 }
 
 SystemSetting::~SystemSetting()
@@ -114,7 +103,5 @@ bool SystemSetting::applySelection() const
         return false;
 
     ssc.hvCtrlIntfName = ui->hvCtrlIntf->currentText();
-    ssc.sleepTime = ui->sleepTime->currentText();
-    ssc.shutdownTime = ui->shutdownTime->currentText();
     return true;
 }
