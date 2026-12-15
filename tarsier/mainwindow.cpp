@@ -203,10 +203,6 @@ MainWindow::MainWindow(QWidget *parent)
     statusBar()->addPermanentWidget(syncButton);
     connect(syncButton, &QPushButton::clicked, this, &MainWindow::initializeController);
     setupSaveActions();
-    readRangeStatusTimer=new QTimer(this);
-    readVoltmeterAndAmmeterTimer=new QTimer(this);
-    readBatteryLevelTimer=new QTimer(this);
-    readChargeStateTimer=new QTimer(this);
 
     m_pzm_conn_timer = new QTimer(this);
     m_pzm_conn_timer->setSingleShot(true);
@@ -226,6 +222,7 @@ MainWindow::MainWindow(QWidget *parent)
 MainWindow::~MainWindow()
 {
     // 先断开设备信号，避免控制器析构时同步通知已经释放的界面。
+    stopControllerMonitoring();
     for (auto *timer : findChildren<QTimer *>(QString(), Qt::FindDirectChildrenOnly))
         timer->stop();
     if (frameReceiver)
@@ -386,16 +383,19 @@ void MainWindow::InitActions(){
         }
         onErrorOccurred(controllerError);
     });
+    connect(drController, &DrController::durationReadDue, this, [this](int station) {
+        if (!timeReadId && canWriteParameters() && parametersConfirmed)
+        {
+            timeReadId = ++nextRequestId;
+            drController->readDuration(station, timeReadId);
+        }
+    });
     bindMonitoringDisplay();
     connect(controller,&MyController::readDataFinished,this,&MainWindow::onReadControllerDataFinished);
     connect(controller,&MyController::writeDataFinished,this,&MainWindow::onWriteControllerDataFinished);
     connect(controller,&MyController::modbusStateChanged,this,&MainWindow::onControllerConnectStateChanged);
 
     connect(readExposureStatusTimer, &QTimer::timeout, this, &MainWindow::onReadExposureStatusTimerOutTime);
-    connect(readRangeStatusTimer, &QTimer::timeout, this, &MainWindow::onReadRangeStatusTimerOutTime);
-    connect(readVoltmeterAndAmmeterTimer, &QTimer::timeout, this, &MainWindow::onReadVoltmeterAndAmmeterTimerOutTime);
-    connect(readBatteryLevelTimer, &QTimer::timeout, this, &MainWindow::onReadBatteryLevelTimerOutTime);
-    connect(readChargeStateTimer, &QTimer::timeout, this, &MainWindow::onReadChargeStateTimerOutTime);
     connect(m_pzm_conn_timer, &QTimer::timeout, this, &MainWindow::onPzmConnectionTimeout);
 
     connect(ui->preview,&ImageLabel::imageLoaded,this,&MainWindow::onImageLoaded);
@@ -1180,11 +1180,7 @@ void MainWindow::on_range_clicked(){
     qv.append(val);
     int serverAddress=SettingCfg::getInstance().getSystemSettingCfg().serverAddress;
     controller->writeData(Enm_Controller_Address::RangeIndicationStart,1,serverAddress,qv);
-    //rangeStatus=0;//重置为未启动
-    if(!readRangeStatusTimer->isActive()){
-        readRangeStatusTimer->setInterval(1000);
-        readRangeStatusTimer->start();
-    }
+    drController->startRangeMonitoring();
 }
 
 
@@ -1200,46 +1196,6 @@ void MainWindow::onReadExposureStatusTimerOutTime(){
     statusReadId = ++nextRequestId;
     controller->readData(Enm_Controller_Address::ExposureStatus, 1,
                          SettingCfg::getInstance().getSystemSettingCfg().serverAddress, statusReadId);
-}
-
-
-/**
- * @brief MainWindow::onReadRangeStatusTimerOutTime 定时器超时调用读取范围指示状态
- */
-void MainWindow::onReadRangeStatusTimerOutTime(){
-    int serverAddress=SettingCfg::getInstance().getSystemSettingCfg().serverAddress;
-    drController->readRangeStatus(serverAddress);
-}
-
-
-/**
- * @brief MainWindow::onReadVoltmeterAndAmmeterTimerOutTime 定时器超时调用读取管电压、管电流
- */
-void MainWindow::onReadVoltmeterAndAmmeterTimerOutTime(){
-    int serverAddress=SettingCfg::getInstance().getSystemSettingCfg().serverAddress;
-    drController->readMeters(serverAddress);//读取电流电压
-    if (!timeReadId && canWriteParameters() && parametersConfirmed)
-    {
-        timeReadId = ++nextRequestId;
-        drController->readDuration(serverAddress, timeReadId);
-    }
-}
-
-
-/**
- * @brief MainWindow::onReadBatteryLevelTimerOutTime 定时器超时调用读取电池电量
- */
-void MainWindow::onReadBatteryLevelTimerOutTime(){
-    int serverAddress=SettingCfg::getInstance().getSystemSettingCfg().serverAddress;
-    drController->readBatteryLevel(serverAddress);//读取电池电量
-}
-
-/**
- * @brief MainWindow::onReadChargeStateTimerOutTime 定时器超时调用读取充能状态
- */
-void MainWindow::onReadChargeStateTimerOutTime(){
-    int serverAddress=SettingCfg::getInstance().getSystemSettingCfg().serverAddress;
-    drController->readState(serverAddress);//读取充能状态
 }
 
 
@@ -1455,10 +1411,7 @@ void MainWindow::invalidateTimeRead()
 void MainWindow::stopControllerMonitoring()
 {
     invalidateTimeRead();
-    readRangeStatusTimer->stop();
-    readVoltmeterAndAmmeterTimer->stop();
-    readBatteryLevelTimer->stop();
-    readChargeStateTimer->stop();
+    drController->stopMonitoring();
 }
 
 void MainWindow::startControllerMonitoring()
@@ -1466,13 +1419,9 @@ void MainWindow::startControllerMonitoring()
     if (!parametersConfirmed || controllerConnectState != Connected || exposureState != ExposureState::Idle
             || fpdConnectState == ConnectError || fpdConnectState == Disconnecting)
         return;
-    const auto &ssc = SettingCfg::getInstance().getSystemSettingCfg();
-    readVoltmeterAndAmmeterTimer->start(1000);
-    readBatteryLevelTimer->start(60000);
-    readChargeStateTimer->start(1000);
-    if (ui->range->isChecked())
-        readRangeStatusTimer->start(1000);
-    drController->readBatteryLevel(ssc.serverAddress);
+    drController->startMonitoring([] {
+        return SettingCfg::getInstance().getSystemSettingCfg().serverAddress;
+    }, ui->range->isChecked());
 }
 
 /**

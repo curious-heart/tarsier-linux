@@ -2,6 +2,8 @@
 
 #include <QObject>
 #include <QMap>
+#include <QTimer>
+#include <functional>
 
 class MyController;
 
@@ -16,6 +18,16 @@ class DrController : public QObject
 public:
     explicit DrController(MyController &transport);
 
+    /**
+     * @brief 启动常规监测并立即读取一次电量。每次轮询调用 station 获取当前站号。
+     * 供给站号的函数须在监测期间有效。调用前由上层确认设备空闲且参数已同步。
+     */
+    void startMonitoring(std::function<int()> station, bool rangeActive);
+    /** 范围指示操作后按需启动，重复调用不重置正在运行的周期。 */
+    void startRangeMonitoring();
+    /** 仅停止后续轮询。在途的时间回读由上层按请求编号作废。 */
+    void stopMonitoring();
+
     void readState(int station);
     void readMeters(int station);
     void readRangeStatus(int station);
@@ -29,6 +41,8 @@ public:
     Q_ENUM(DeviceState)
 
 signals:
+    /** 电压和电流请求提交后，通知上层按当前状态决定是否追加同一站号的时间读取。 */
+    void durationReadDue(int station);
     void stateRead(DeviceState state);
     void voltageRead(quint16 value);
     void currentRead(quint16 value); // 原始整数，物理单位及倍率待协议确认。
@@ -40,4 +54,9 @@ signals:
 
 private:
     MyController &transport;
+    std::function<int()> currentStation;
+    QTimer rangeTimer{this};
+    QTimer metersTimer{this};
+    QTimer batteryTimer{this};
+    QTimer stateTimer{this};
 };

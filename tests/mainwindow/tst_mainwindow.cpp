@@ -220,6 +220,92 @@ private slots:
         }
     }
 
+    void monitoringTimers()
+    {
+        MyController transport;
+        DrController dr(transport);
+        auto *meters = dr.findChild<QTimer *>("drMetersTimer");
+        auto *battery = dr.findChild<QTimer *>("drBatteryTimer");
+        auto *state = dr.findChild<QTimer *>("drStateTimer");
+        auto *range = dr.findChild<QTimer *>("drRangeTimer");
+        QVERIFY(meters && battery && state && range);
+        QSignalSpy due(&dr, &DrController::durationReadDue);
+        int station = 17;
+        dr.startMonitoring([&] { return station; }, false);
+        QCOMPARE(reads.size(), 1);
+        QCOMPARE(reads.first().address, 14);
+        QCOMPARE(reads.first().station, 17);
+        QVERIFY(meters->isActive() && battery->isActive() && state->isActive());
+        QVERIFY(!range->isActive());
+        QCOMPARE(meters->interval(), 1000);
+        QCOMPARE(state->interval(), 1000);
+        QCOMPARE(battery->interval(), 60000);
+        dr.startRangeMonitoring();
+        QVERIFY(range->isActive());
+        QCOMPARE(range->interval(), 1000);
+
+        station = 23;
+        for (auto *timer : {meters, state, range, battery})
+            QVERIFY(QMetaObject::invokeMethod(timer, "timeout"));
+        const QList<int> expected{14, 8, 4, 10, 14};
+        QCOMPARE(reads.size(), expected.size());
+        for (int i = 1; i < reads.size(); ++i)
+        {
+            QCOMPARE(reads[i].address, expected[i]);
+            QCOMPARE(reads[i].station, station);
+        }
+        QCOMPARE(due.size(), 1);
+        QCOMPARE(due.first().first().toInt(), station);
+
+        dr.stopMonitoring();
+        dr.startRangeMonitoring();
+        for (auto *timer : {meters, state, range, battery})
+        {
+            QVERIFY(!timer->isActive());
+            QVERIFY(QMetaObject::invokeMethod(timer, "timeout"));
+        }
+        QCOMPARE(reads.size(), expected.size());
+        QCOMPARE(due.size(), 1);
+        dr.startMonitoring([] { return 5; }, true);
+        QVERIFY(range->isActive());
+        QCOMPARE(reads.size(), expected.size() + 1);
+        QCOMPARE(reads.last().station, 5);
+        QCOMPARE(reads.last().address, 14);
+    }
+
+    void monitoringPauseAndReconnect()
+    {
+        MainWindow window;
+        delayParameters = true;
+        choose(window, "None");
+        auto *transport = window.findChild<MyController *>();
+        auto *meters = window.findChild<QTimer *>("drMetersTimer");
+        auto *range = window.findChild<QTimer *>("drRangeTimer");
+        QVERIFY(transport && meters && range);
+        QVERIFY(!meters->isActive());
+        QCOMPARE(parameterIds.size(), 3);
+        for (int address : parameterIds.keys())
+            emit transport->writeDataFinished(address, true, parameterIds[address]);
+        QVERIFY(meters->isActive());
+        window.findChild<QPushButton *>("range")->click();
+        QVERIFY(range->isActive());
+        QVERIFY(QMetaObject::invokeMethod(meters, "timeout"));
+        const auto stale = lastTimeRead;
+        QVERIFY(stale);
+        emit transport->modbusStateChanged(Disconnecting);
+        QVERIFY(!meters->isActive() && !range->isActive());
+        emit transport->modbusStateChanged(Disconnected);
+        delayParameters = false;
+        emit transport->modbusStateChanged(Connected);
+        QVERIFY(meters->isActive());
+        QCOMPARE(reads.last().address, 14);
+        QVERIFY(QMetaObject::invokeMethod(meters, "timeout"));
+        QVERIFY(lastTimeRead && lastTimeRead != stale);
+        emit transport->readDataFinished({{7, 700}}, stale);
+        QVERIFY(QMetaObject::invokeMethod(meters, "timeout"));
+        QCOMPARE(timeReads, 2);
+    }
+
     void monitoringDisplay()
     {
         MainWindow window;
@@ -383,7 +469,7 @@ private slots:
         QCOMPARE(label->text(), QString("IP:--"));
         QVERIFY(window.findChild<QPushButton *>("systemSetting")->isEnabled());
         const int reads = timeReads;
-        QVERIFY(QMetaObject::invokeMethod(&window, "onReadVoltmeterAndAmmeterTimerOutTime"));
+        QVERIFY(QMetaObject::invokeMethod(window.findChild<QTimer *>("drMetersTimer"), "timeout"));
         QCOMPARE(timeReads, reads + 1);
         testInterfaces[0].ipv4 << "192.168.11.252";
         button->click();
@@ -661,7 +747,7 @@ private slots:
     {
         MainWindow window;
         choose(window, "None");
-        QVERIFY(QMetaObject::invokeMethod(&window, "onReadVoltmeterAndAmmeterTimerOutTime"));
+        QVERIFY(QMetaObject::invokeMethod(window.findChild<QTimer *>("drMetersTimer"), "timeout"));
         QVERIFY(lastTimeRead);
         auto *options = window.findChild<QComboBox *>("exposureSelCombox");
         options->setCurrentIndex(options->findData(0));
@@ -821,15 +907,15 @@ private slots:
     {
         MainWindow window;
         choose(window, "None");
-        QVERIFY(QMetaObject::invokeMethod(&window, "onReadVoltmeterAndAmmeterTimerOutTime"));
+        QVERIFY(QMetaObject::invokeMethod(window.findChild<QTimer *>("drMetersTimer"), "timeout"));
         auto *options = window.findChild<QComboBox *>("exposureSelCombox");
         options->setCurrentIndex(options->findData(4));
         window.findChild<ExpoParamSettingDialog *>()->reject();
-        QVERIFY(QMetaObject::invokeMethod(&window, "onReadVoltmeterAndAmmeterTimerOutTime"));
+        QVERIFY(QMetaObject::invokeMethod(window.findChild<QTimer *>("drMetersTimer"), "timeout"));
         QCOMPARE(timeReads, 1);
         emit window.findChild<MyController *>()->readDataFinished({{7, 700}}, lastTimeRead);
         QCOMPARE(options->currentData().toInt(), 1);
-        QVERIFY(QMetaObject::invokeMethod(&window, "onReadVoltmeterAndAmmeterTimerOutTime"));
+        QVERIFY(QMetaObject::invokeMethod(window.findChild<QTimer *>("drMetersTimer"), "timeout"));
         QCOMPARE(timeReads, 2);
         QVERIFY(window.findChild<QPushButton *>("exposure")->isEnabled());
     }
@@ -1675,7 +1761,7 @@ private slots:
         QVERIFY(lastParameterRead);
         emit controller->readDataFinished({{5, 70}, {6, 3000}, {7, 500}}, lastParameterRead);
         QVERIFY(expose->isEnabled());
-        QVERIFY(QMetaObject::invokeMethod(&window, "onReadVoltmeterAndAmmeterTimerOutTime"));
+        QVERIFY(QMetaObject::invokeMethod(window.findChild<QTimer *>("drMetersTimer"), "timeout"));
         QVERIFY(lastTimeRead);
         emit controller->readDataFinished({{7, 700}}, lastTimeRead);
         QCOMPARE(SettingCfg::getInstance().getSystemSettingCfg().exposureTimeIndex, 4);

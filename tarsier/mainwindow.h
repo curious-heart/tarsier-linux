@@ -55,10 +55,6 @@ private slots:
     void on_exposure_clicked();
     void on_range_clicked();
     void onReadExposureStatusTimerOutTime();
-    void onReadRangeStatusTimerOutTime();
-    void onReadVoltmeterAndAmmeterTimerOutTime();
-    void onReadBatteryLevelTimerOutTime();
-    void onReadChargeStateTimerOutTime();
     void on_exitSystem_clicked();
     void onQDialogClosed();
     void on_systemSetting_clicked();
@@ -187,10 +183,6 @@ private:
     ExpoParamSettingDialog* expo_param_setting;
     LowBatteryWarning *lowBatteryWarning;
     QTimer * readExposureStatusTimer;
-    QTimer * readRangeStatusTimer;
-    QTimer * readVoltmeterAndAmmeterTimer;
-    QTimer * readBatteryLevelTimer;
-    QTimer * readChargeStateTimer;
     QTimer * m_pzm_conn_timer;
     CPZM_Fpd *pzm_fpd_handler = nullptr;
     QPushButton *rotateButton;

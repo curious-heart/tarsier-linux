@@ -1,6 +1,7 @@
 #include "dr_controller.h"
 #include "dr_registers.h"
 #include "../mycontroller.h"
+#include <utility>
 
 namespace {
 DrController::DeviceState decodeState(quint16 value)
@@ -39,7 +40,67 @@ int batteryPercent(int voltage)
 }
 }
 
-DrController::DrController(MyController &client) : QObject(&client), transport(client) {}
+DrController::DrController(MyController &client) : QObject(&client), transport(client)
+{
+    rangeTimer.setObjectName("drRangeTimer");
+    metersTimer.setObjectName("drMetersTimer");
+    batteryTimer.setObjectName("drBatteryTimer");
+    stateTimer.setObjectName("drStateTimer");
+
+    connect(&rangeTimer, &QTimer::timeout, this, [this] {
+        if (rangeTimer.isActive())
+            readRangeStatus(currentStation());
+    });
+    connect(&metersTimer, &QTimer::timeout, this, [this] {
+        if (!metersTimer.isActive())
+            return;
+        const int station = currentStation();
+        readMeters(station);
+        // 传输层可能同步报告断开，此时不能追加时间读取。
+        if (metersTimer.isActive())
+            emit durationReadDue(station);
+    });
+    connect(&batteryTimer, &QTimer::timeout, this, [this] {
+        if (batteryTimer.isActive())
+            readBatteryLevel(currentStation());
+    });
+    connect(&stateTimer, &QTimer::timeout, this, [this] {
+        if (stateTimer.isActive())
+            readState(currentStation());
+    });
+}
+
+void DrController::startMonitoring(std::function<int()> station, bool rangeActive)
+{
+    if (!station)
+    {
+        stopMonitoring();
+        return;
+    }
+    currentStation = std::move(station);
+    metersTimer.start(1000);
+    batteryTimer.start(60000);
+    stateTimer.start(1000);
+    if (rangeActive)
+        rangeTimer.start(1000);
+    // 首次读取放在最后，避免同步断开后又启动定时器。
+    readBatteryLevel(currentStation());
+}
+
+void DrController::startRangeMonitoring()
+{
+    if (metersTimer.isActive() && !rangeTimer.isActive())
+        rangeTimer.start(1000);
+}
+
+void DrController::stopMonitoring()
+{
+    rangeTimer.stop();
+    metersTimer.stop();
+    batteryTimer.stop();
+    stateTimer.stop();
+    currentStation = {};
+}
 
 void DrController::readState(int station)
 {

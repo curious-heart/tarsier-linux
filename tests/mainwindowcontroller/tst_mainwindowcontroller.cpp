@@ -456,7 +456,7 @@ private slots:
     void manualCancelWithDelayedReply()
     {
         startIdle();
-        QVERIFY(QMetaObject::invokeMethod(window.data(), "onReadVoltmeterAndAmmeterTimerOutTime"));
+        QVERIFY(QMetaObject::invokeMethod(window->findChild<QTimer *>("drMetersTimer"), "timeout"));
         QTRY_COMPARE(peer->bytesAvailable(), qint64(24));
         replyRead(peer->read(12), QByteArray::fromHex("00000000"));
         const auto oldTime = peer->read(12);
