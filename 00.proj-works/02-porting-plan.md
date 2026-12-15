@@ -1,6 +1,6 @@
 # Linux + PZM 移植计划
 
-沿用 `master`，按阶段核对改动和验证结果。每个阶段可作为一个独立提交单元。实际完成情况见 [进度记录](03-progress.md)。
+专项二按用户指定从 `f535825` 创建 `refactor/demo` 分支，按阶段核对改动和验证结果。每个阶段可作为一个独立提交单元。实际完成情况见 [进度记录](03-progress.md)。
 
 ## 交付目标
 
@@ -68,3 +68,20 @@
 - **SDK 接口**　旧版 `FP_EVENT_CALLBACK` 用 `WINAPI` 和 `CHAR`，新版回调参数为 `INT16`。新版 `COM_RegisterEvCallBack` 的事件参数仍为 `CHAR`，两处类型要分别核对。
 - **动态加载**　`CPZM_Fpd::resolve_lib_functions()` 遇到缺失符号会失败。4.4.1 的库未导出旧封装要求的 `COM_DownloadOffsetTpl`、`COM_DownloadGainTpl`、`COM_DownloadDefectTpl`。先查实际调用和替代接口，再确定哪些能力必需。
 - **图像数据**　`CPZM_Fpd::FuncImageCallBack()` 经队列信号将缓冲区交给 `MainWindow::on_pzm_fpd_img_received_sig()`。当前 AOF 写入固定按每像素 2 字节计算，显示路径还支持 8 位。重点核对长度、行跨度及异常路径的缓冲区所有权。
+
+## 专项二实施顺序
+
+以 `f535825` 为重构前行为基线，Windows 对照仍用 `80985d6`。每次迁移同步核对主工程和 `tests/mainwindow/offline.pri`，保留模拟控制器和正式控制器两条测试路径。每步先跑相关用例，阶段结束执行完整离线回归。
+
+| 步骤 | 模块边界和验收重点 | 主要测试 |
+| --- | --- | --- |
+| 二.1 | 独立构建并记录重构前测试结果，梳理覆盖缺口 | 全部 |
+| 二.2 | 从 MainWindow 提取 dr_registers 和 dr_parameters。核对 21 个地址、17 档时间、预设和手动输入。常规回读取整与恢复精确比较分开 | 新增参数测试、mainwindow、mainwindowcontroller |
+| 二.3 | 保留 MyController 和 CPZM_Fpd 接口。注释请求编号、会话代次、回调线程、失败回滚及释放顺序 | mycontroller、pzmapi、pzmlifecycle |
+| 二.4 | 从 FrameFiles、FrameInbox 提取图像存储与接收。缓冲只接管一次，排队前冻结标签。ImageLabel 只处理预览，归属判断留在业务侧 | mainwindow、pzmlifecycle |
+| 二.5 | DrController 管理参数确认和常规轮询。保留同步完成、乱序回复及断线失效处理，界面只展示结果 | mainwindow、mycontroller、mainwindowcontroller |
+| 二.6 | ExposureRecovery 管理未完成记录。保持原始接口身份、文件格式和只读恢复，人工确认留在界面 | mainwindow、mainwindowcontroller |
+| 二.7 | ExposureCoordinator 统一管理跨设备操作状态。验证忙态先到、迟到图像、超时、未保存原图和多入口限制 | mainwindow、mainwindowcontroller |
+| 二.8 | 核对 UI 依赖、源码入口和接口注释，交接专项三 | 全部及新增测试 |
+
+核心接口使用中文 Doxygen 注释说明调用条件、完成通知、单位、线程和所有权。实现注释解释保护原因。电流单位、固件连读、SDK 选路和帧格式按[专项一](04-device-interaction-audit.md)标明证据边界。

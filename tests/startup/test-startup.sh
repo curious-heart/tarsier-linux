@@ -4,7 +4,7 @@ set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
 qt="$HOME/Qt/5.15.2/gcc_64"
 stage=${1:-stage5}
-case "$stage" in stage5|stage7) ;; *) exit 2 ;; esac
+case "$stage" in stage5|stage7|demo2.[1-8]) ;; *) exit 2 ;; esac
 out="$root/build/$stage/full"
 mkdir -p "$out/startup"
 cd "$out/startup"
