@@ -1,5 +1,6 @@
 #include <QtTest>
 #include "fpdmodels.h"
+#include "runtimepaths.h"
 #include "pzm/pzm_api.h"
 
 class TestPzmApi : public QObject
@@ -20,9 +21,22 @@ private slots:
         CFpdModels models;
         const auto *info = models.get_fpd_minfo_from_name(model);
         QVERIFY(info);
-        const QString root = QFINDTESTDATA("../../tarsier");
-        QVERIFY(!root.isEmpty());
-        const QDir app(root);
+        QDir app;
+        if (qEnvironmentVariableIsSet("TARSIER_TEST_DEPLOYED"))
+        {
+            // 从其他工作目录启动时也必须加载可执行文件旁的部署副本。
+            QVERIFY(setRuntimeDirectory());
+            app = QDir::current();
+            QCOMPARE(app.absolutePath(), QCoreApplication::applicationDirPath());
+            QVERIFY(app.exists("data/base.xml"));
+            QVERIFY(app.exists("data/settingCfg.ini"));
+        }
+        else
+        {
+            const QString root = QFINDTESTDATA("../../tarsier");
+            QVERIFY(!root.isEmpty());
+            app = QDir(root);
+        }
         QCOMPARE(info->cfg_file_pth, QStringLiteral("pzm/sdk_4.4.1"));
         QCOMPARE(info->api_lib_pfn, info->cfg_file_pth + "/ComApi/x64/libComApi.so.1");
         QVERIFY(QFileInfo(app.filePath(info->cfg_file_pth + "/PCConfig.ini")).isReadable());
@@ -52,5 +66,5 @@ private slots:
     }
 };
 
-QTEST_APPLESS_MAIN(TestPzmApi)
+QTEST_GUILESS_MAIN(TestPzmApi)
 #include "tst_pzmapi.moc"

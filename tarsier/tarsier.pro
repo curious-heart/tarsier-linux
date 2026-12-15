@@ -62,6 +62,7 @@ HEADERS += \
     pzm/pzm_fpd.h \
     pzm/pzm_api.h \
     pzm/sdk_4.4.1/ComApi/NetCom.h \
+    runtimepaths.h \
     settingcfg.h \
     systemsetting.h \
     thirdpart/qtlocalpeer.h \
@@ -92,4 +93,14 @@ DISTFILES += \
     data/settingCfg.ini \
     images/green.png \
     images/red.png \
-    workdir_path
+    deploy-runtime.sh
+
+# Qt Creator 和命令行共用同一构建规则。仅检查运行文件，不因检查而重新链接。
+runtime_root = $$OUT_PWD
+!isEmpty(DESTDIR): runtime_root = $$absolute_path($$DESTDIR, $$OUT_PWD)
+runtime.target = deploy-runtime
+runtime.depends = FORCE
+runtime.commands = /bin/sh $$shell_quote($$PWD/deploy-runtime.sh) $$shell_quote($$runtime_root)
+runtime_app.target = $(TARGET)
+runtime_app.depends = | deploy-runtime
+QMAKE_EXTRA_TARGETS += runtime runtime_app

@@ -22,7 +22,7 @@
 
 用户在 `fd52800` 上通过 Qt Creator 构建并启动了 `tarsier/build/Desktop_Qt_5_15_2_GCC_64bit-Debug/tarsier`，已手动复制 `data/`。保留此目录和其中的运行配置。阶段 3.1 的独立构建及测试命令见文末。
 
-独立加载测试可从仓库根目录定位 `tarsier/pzm/sdk_4.4.1/ComApi/x64/libComApi.so.1`。当前 Qt Creator 运行目录没有 SDK 副本。阶段 3.1.1 已移除主机网络配置操作，低电量及退出路径仍可能调用关机命令。仅复制配置或选择“无”都无法隔离这些操作。
+独立加载测试可从仓库根目录定位 `tarsier/pzm/sdk_4.4.1/ComApi/x64/libComApi.so.1`。阶段 3.3 前的 Qt Creator 运行目录没有 SDK 副本。重新运行 qmake 并构建后自动补齐，详见文末。阶段 3.1.1 已移除主机网络配置操作，低电量及退出路径仍可能调用关机命令。仅复制配置或选择“无”都无法隔离这些操作。
 
 ## 远端同步
 
@@ -222,3 +222,31 @@ interfaceName=enp3s0
   timeout 45 ./tst_pzmlifecycle
 )
 ```
+
+## 阶段 3.3 构建目录自动部署
+
+运行根目录固定为 `tarsier` 可执行文件所在目录，默认是目录外构建目录，有 `DESTDIR` 时为该输出目录。正式程序在日志线程、主窗口和配置初始化前切换到这里。请使用普通用户可写的目录。若此前另设了工作目录，请先核对旧目录中的配置和未完成记录，避免遗漏。构建不会从其他目录迁移用户数据。
+
+Qt Creator 使用 Desktop Qt 5.15.2 GCC 64bit，重新运行 qmake 并构建即可，无须手工复制文件。已有 INI 保留原内容，缺少 `interfaceName` 时仍自动匹配。命令行在仓库根目录执行：
+
+```bash
+(
+  set -e
+  root="$PWD"
+  mkdir -p build/stage3.3/tarsier
+  cd build/stage3.3/tarsier
+  "$HOME/Qt/5.15.2/gcc_64/bin/qmake" "$root/tarsier/tarsier.pro" -spec linux-g++ CONFIG+=debug
+  make -j6
+)
+```
+
+| 相对路径 | 用途及更新方式 |
+| --- | --- |
+| `data/base.xml`、`data/settingCfg.ini`、`pzm/sdk_4.4.1/PCConfig.ini` | 从源码补齐缺失文件。保留已有配置，不自动合并默认项。 |
+| `pzm/sdk_4.4.1/ComApi/x64/libComApi.so.1` | 与源码版本按内容比较，缺失或不同时通过同目录临时文件替换。 |
+| `data/.exposure-pending`、`captures/` | 恢复记录和采集数据由业务管理。构建不复制、不清理。 |
+| `pzm/tpl_path/`、`pzm/img_path/`、`tarsier_log/pzm_sdk_log/`、`work_dir/PZM4343Z/`、`work_dir/PZM3543Z/` | 预建可写目录，保留模板、图像、日志及型号工作文件。 |
+
+可在已生成 Makefile 的主工程目录执行 `make deploy-runtime` 单独补齐文件。每次构建都会执行一次部署检查，未改源码时不会因此重新链接。由于该检查依赖 FORCE，主工程的 `make -q` 即使无需重新链接也会返回 1，可用 `make -n` 查看待执行命令。普通 `make clean` 保留运行文件，删除整个构建目录会删除其中的运行数据，清理前请备份。系统级安装和 Qt 依赖打包留到阶段 8。
+
+从仓库根目录运行 `bash tests/pzmapi/test-deployment.sh`。脚本在 `build/` 下新建并清理专用临时目录，验证自定义 DESTDIR、首次及重复构建、缺失配置补齐、库更新、清理重建、跨目录启动及部署副本的加载和卸载。只运行测试程序，不启动正式应用或调用真实 SDK 函数。

@@ -1,4 +1,6 @@
 #include "mainwindow.h"
+#include "runtimepaths.h"
+#include <QMessageBox>
 
 #include <QApplication>
 //#include "globalapplication.h"
@@ -19,13 +21,19 @@ int main(int argc, char *argv[])
     //GlobalApplication a(argc, argv);
     QtSingleApplication a(argc, argv);
 
-    QThread th;
-    start_log_thread(th);
-
     if(a.isRunning())
     {
         return !a.sendMessage("已经有一个实例在运行中");
     }
+
+    if (!setRuntimeDirectory())
+    {
+        QMessageBox::critical(nullptr, "Tarsier",
+                              QObject::tr("无法进入程序运行目录：%1").arg(a.applicationDirPath()));
+        return 1;
+    }
+    QThread th;
+    start_log_thread(th);
 
     MainWindow w;
     w.show();
