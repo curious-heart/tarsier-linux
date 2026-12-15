@@ -13,7 +13,7 @@
 #include <QCloseEvent>
 #include <QHBoxLayout>
 #include <QCryptographicHash>
-#include <QMutex>
+#include "image/frame_receiver.h"
 #include "image/frame_storage.h"
 #include <utility>
 #include <QKeyEvent>
@@ -75,23 +75,6 @@ bool markExposurePending()
     return file.open(QIODevice::WriteOnly) && file.write(identity) == identity.size() && file.commit();
 }
 }
-
-// 回调入口仅记录收到帧时的上下文。SDK 没有提供采集编号，不能据此证明物理帧来源。
-struct MainWindow::FrameTag
-{
-    quint64 attempt = 0;
-    quint64 capture = 0;
-    QString parameters;
-    QString manufacturer;
-    QString extension;
-};
-
-struct MainWindow::FrameInbox
-{
-    QMutex mutex;
-    MainWindow *target = nullptr;
-    FrameTag tag;
-};
 
 void MainWindow::setupSaveActions()
 {
@@ -159,15 +142,6 @@ void MainWindow::closeEvent(QCloseEvent *event)
         return;
     }
     QMainWindow::closeEvent(event);
-}
-
-void MainWindow::detachFrameInbox()
-{
-    if (frameInbox)
-    {
-        QMutexLocker lock(&frameInbox->mutex);
-        frameInbox->target = nullptr;
-    }
 }
 
 MainWindow::MainWindow(QWidget *parent)
@@ -256,11 +230,12 @@ MainWindow::~MainWindow()
     // 先断开设备信号，避免控制器析构时同步通知已经释放的界面。
     for (auto *timer : findChildren<QTimer *>(QString(), Qt::FindDirectChildrenOnly))
         timer->stop();
-    detachFrameInbox();
+    if (frameReceiver)
+        frameReceiver->detach();
     controller->disconnect(this);
     if (pzm_fpd_handler)
     {
-        // 保留图像接收者直到在途回调排空，已分离的收件箱只释放缓冲。
+        // 保留图像接收者直到在途回调排空，已分离的接收器只释放缓冲。
         if (pzm_fpd_handler->library_loaded())
             pzm_fpd_handler->disconnect_from_fpd(m_curr_fpd_model);
         pzm_fpd_handler->disconnect(this);
@@ -538,12 +513,7 @@ bool MainWindow::ConnectionFPD()
     const auto &cfg = SettingCfg::getInstance().getFpdSettingCfg();
     // 排队中的旧连接事件不能改变新一轮连接的状态。
     const quint64 attempt = ++connectionAttempt;
-    {
-        QMutexLocker lock(&frameInbox->mutex);
-        frameInbox->tag.attempt = attempt;
-        frameInbox->tag.capture = 0;
-        frameInbox->tag.parameters.clear();
-    }
+    frameReceiver->beginConnection(attempt);
     connect(pzm_fpd_handler, &CPZM_Fpd::pzm_fpd_comm_sig, this,
             [this, attempt](int evt, int sn, const QString &text) {
                 if (attempt == connectionAttempt)
@@ -617,11 +587,7 @@ void MainWindow::onWriteControllerDataFinished(int cmd_addr, bool ret, quint64 r
     {
         waitingForImage = true;
         activeCapture = requestId;
-        {
-            QMutexLocker lock(&frameInbox->mutex);
-            frameInbox->tag.capture = activeCapture;
-            frameInbox->tag.parameters = get_exposure_info_str();
-        }
+        frameReceiver->beginCapture(activeCapture, get_exposure_info_str());
         if (!pzm_fpd_handler->start_aed_acquiring())
             exposureUncertain(tr("PZM 采集失败"));
     }
@@ -1536,7 +1502,7 @@ bool MainWindow::update_fpd_handler_on_new_model(fpd_model_info_t* model)
 
     const auto media = SettingCfg::getInstance().getFpdSettingCfg().fpd_conn_media;
     CPZM_Fpd *next = nullptr;
-    std::shared_ptr<FrameInbox> inbox;
+    std::shared_ptr<FrameReceiver> receiver;
     if (model->sid == FPD_SID_PZM_STATIC)
     {
         next = new CPZM_Fpd(this, model, media);
@@ -1547,27 +1513,19 @@ bool MainWindow::update_fpd_handler_on_new_model(fpd_model_info_t* model)
             return false;
         }
         connect(next, &CPZM_Fpd::fpdErrorOccurred, this, &MainWindow::onErrorOccurred, Qt::QueuedConnection);
-        inbox = std::make_shared<FrameInbox>();
-        inbox->target = this;
-        inbox->tag.manufacturer = model->mfg;
-        inbox->tag.extension = model->img_file_ext;
-        // SDK 线程只接管缓冲和复制标签。排队前冻结上下文，窗口销毁时队列也能释放缓冲。
+        receiver = std::make_shared<FrameReceiver>(*this,
+                [this](const FrameTag &tag, const ImageFrame &frame) { receiveFrame(tag, frame); },
+                model->mfg, model->img_file_ext);
+        // 唯一直接接收者在 SDK 线程接管数组。即使已分离或目标销毁，也能释放缓冲。
         connect(next, &CPZM_Fpd::pzm_fpd_img_received_sig, this,
-                [inbox](char *pixels, int w, int h, int bits) {
-            std::shared_ptr<char> data(pixels, std::default_delete<char[]>());
-            QMutexLocker lock(&inbox->mutex);
-            auto *target = inbox->target;
-            if (!target)
-                return;
-            const FrameTag tag = inbox->tag;
-            QMetaObject::invokeMethod(target, [target, tag, data, w, h, bits] {
-                target->receiveFrame(tag, data, w, h, bits);
-            }, Qt::QueuedConnection);
+                [receiver](char *pixels, int w, int h, int bits) {
+            receiver->post(std::shared_ptr<char>(pixels, std::default_delete<char[]>()), w, h, bits);
         }, Qt::DirectConnection);
     }
 
-    detachFrameInbox();
-    frameInbox = inbox;
+    if (frameReceiver)
+        frameReceiver->detach();
+    frameReceiver = std::move(receiver);
     delete pzm_fpd_handler;
     pzm_fpd_handler = next;
     return true;
@@ -2219,10 +2177,8 @@ QString MainWindow::get_exposure_info_str()
                                  .arg(DrParameters::seconds[ssc.exposureTimeIndex]);
 }
 
-void MainWindow::receiveFrame(const FrameTag &tag, const std::shared_ptr<char> &data,
-                              int width, int height, int bits)
+void MainWindow::receiveFrame(const FrameTag &tag, const ImageFrame &frame)
 {
-    const ImageFrame frame(data, width, height, bits);
     if (frame.isNull())
     {
         DIY_LOG(LOG_ERROR, "PZM 图像尺寸或位深无效，无法创建原图");

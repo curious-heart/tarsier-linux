@@ -27,6 +27,9 @@ namespace Ui {
 }
 QT_END_NAMESPACE
 
+class FrameReceiver;
+struct FrameTag;
+class ImageFrame;
 class FrameStorage;
 class CPZM_Fpd;
 class MyController;
@@ -95,8 +98,6 @@ public slots:
 
 private:
     void on_pzm_fpd_comm_sig(int evt, int sn_id = -1, QString sn_str = "");
-    struct FrameInbox;
-    struct FrameTag;
     std::unique_ptr<FrameStorage> unsavedFrame;
     QWidget *saveActions;
     QString imageNum;
@@ -104,10 +105,8 @@ private:
     void retryFrameSave(const QString &directory);
     void finishFrameSave();
     void closeEvent(QCloseEvent *event) override;
-    std::shared_ptr<FrameInbox> frameInbox;
-    void detachFrameInbox();
-    void receiveFrame(const FrameTag &tag, const std::shared_ptr<char> &data,
-                      int width, int height, int bits);
+    std::shared_ptr<FrameReceiver> frameReceiver;
+    void receiveFrame(const FrameTag &tag, const ImageFrame &frame);
     quint64 activeCapture = 0;
     QList<QByteArray> recentFrameHashes;
     void on_pzm_fpd_fpd_batt_level_sig(int bat_remain, int bat_full);

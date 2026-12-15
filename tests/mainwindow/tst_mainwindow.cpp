@@ -8,6 +8,7 @@
 #include <thread>
 #include "mainwindow.h"
 #include "image/frame_storage.h"
+#include "image/frame_receiver.h"
 #include <limits>
 #include "exitsystem.h"
 #include "maskwidget.h"
@@ -940,6 +941,69 @@ private slots:
         }
         label.loadImage({}, {}, true);
         QCOMPARE(released, 64);
+    }
+
+    void frameReceiverSnapshots()
+    {
+        QObject target;
+        QList<FrameTag> tags;
+        QThread *deliveryThread = nullptr;
+        {
+            FrameReceiver receiver(target, [&](const FrameTag &tag, const ImageFrame &frame) {
+                deliveryThread = QThread::currentThread();
+                QVERIFY(!frame.isNull());
+                tags.append(tag);
+            }, "PZM", ".aof");
+            receiver.beginConnection(3);
+            receiver.beginCapture(17, "first");
+            const std::shared_ptr<char> pixels(new char[4](), std::default_delete<char[]>());
+            std::thread worker([&] { receiver.post(pixels, 2, 2, 8); });
+            worker.join();
+            receiver.beginConnection(4);
+            receiver.post(pixels, 2, 2, 8);
+            receiver.beginCapture(18, "second");
+            receiver.detach();
+            receiver.post(pixels, 2, 2, 8);
+            QVERIFY(tags.isEmpty());
+        }
+        // 接收器已销毁，队列仍应按收到帧时的快照投递到目标线程。
+        QCoreApplication::sendPostedEvents(&target, QEvent::MetaCall);
+        QCOMPARE(deliveryThread, target.thread());
+        QCOMPARE(tags.size(), 2);
+        QCOMPARE(tags.first().attempt, quint64(3));
+        QCOMPARE(tags.first().capture, quint64(17));
+        QCOMPARE(tags.first().parameters, QString("first"));
+        QCOMPARE(tags.last().attempt, quint64(4));
+        QCOMPARE(tags.last().capture, quint64(0));
+        QVERIFY(tags.last().parameters.isEmpty());
+        QCOMPARE(tags.last().manufacturer, QString("PZM"));
+        QCOMPARE(tags.last().extension, QString(".aof"));
+    }
+
+    void frameReceiverTargetDestroyed()
+    {
+        int deliveries = 0;
+        std::unique_ptr<QObject> target(new QObject);
+        FrameReceiver receiver(*target, [&](const FrameTag &, const ImageFrame &) {
+            ++deliveries;
+        }, "PZM", ".aof");
+        std::shared_ptr<char> pixels(new char[4](), std::default_delete<char[]>());
+        const std::weak_ptr<char> queued = pixels;
+        receiver.post(pixels, 2, 2, 8);
+        pixels.reset();
+        receiver.detach();
+        QVERIFY(!queued.expired());
+        target.reset();
+        QVERIFY(queued.expired());
+
+        // 已分离的接收器仍可能收到在途 SDK 回调，不能再访问已销毁的目标。
+        pixels.reset(new char[4](), std::default_delete<char[]>());
+        const std::weak_ptr<char> late = pixels;
+        std::thread worker([&] { receiver.post(pixels, 2, 2, 8); });
+        worker.join();
+        pixels.reset();
+        QVERIFY(late.expired());
+        QCOMPARE(deliveries, 0);
     }
 
     void invalidImageFrame()
