@@ -26,6 +26,7 @@ static bool automaticIdle;
 static quint64 lastWrite, lastPoll, lastTimeRead, lastParameterRead;
 static QMap<int, quint64> parameterIds;
 static bool delayParameters;
+static int rejectedParameter;
 static bool delayReply, delayConnection, delayDisconnect, rejectWrite;
 MyController::MyController(QObject *parent) : QObject(parent) {}
 MyController::~MyController() { emit modbusStateChanged(Disconnected); }
@@ -77,6 +78,8 @@ bool MyController::writeData(int address, quint16, int, QVector<quint16>, quint6
     if (address >= 5 && address <= 7)
     {
         parameterIds.insert(address, requestId);
+        if (address == rejectedParameter)
+            return false;
         if (delayParameters)
             return true;
     }
@@ -170,6 +173,7 @@ private slots:
         lastWrite = lastPoll = lastTimeRead = lastParameterRead = 0;
         reads.clear();
         parameterIds.clear();
+        rejectedParameter = 0;
         delayParameters = rejectAed = false;
         initOk = disconnectOk = captureDirectoryOk = true;
         delayReply = delayConnection = delayDisconnect = rejectWrite = false;
@@ -699,6 +703,87 @@ private slots:
         QCOMPARE(connections, 1);
         ini.sync();
         QCOMPARE(ini.value("RtuSerial/tubeAmt").toInt(), 2000);
+    }
+
+    void parameterBatchSynchronous()
+    {
+        MyController transport;
+        DrController dr(transport);
+        connect(&transport, &MyController::writeDataFinished, &dr, &DrController::processParameterReply);
+        QSignalSpy done(&dr, &DrController::parameterSyncSucceeded);
+        QSignalSpy failed(&dr, &DrController::parameterSyncFailed);
+        auto *deadline = dr.findChild<QTimer *>("parameterDeadline");
+        QVERIFY(deadline);
+        const auto before = dr.nextRequestId();
+        QVERIFY(dr.synchronizeParameters({70, 3000, 0}, 1));
+        QCOMPARE(writes, 3);
+        QCOMPARE(done.size(), 1);
+        QCOMPARE(failed.size(), 0);
+        QVERIFY(!dr.parameterSyncActive() && !deadline->isActive());
+        QVERIFY(before < parameterIds[5] && parameterIds[5] < parameterIds[6]
+                && parameterIds[6] < parameterIds[7] && parameterIds[7] < dr.nextRequestId());
+
+        // 第二项提交失败，第三项不得继续发送。迟到回复不能恢复确认。
+        rejectedParameter = 6;
+        QVERIFY(dr.synchronizeParameters({70, 3000, 1}, 1));
+        QCOMPARE(writes, 5);
+        QCOMPARE(failed.size(), 1);
+        QVERIFY(!dr.parameterSyncActive() && !deadline->isActive());
+        emit transport.writeDataFinished(6, true, parameterIds[6]);
+        QCOMPARE(done.size(), 1);
+    }
+
+    void parameterBatchMatching()
+    {
+        MyController transport;
+        DrController dr(transport);
+        QSignalSpy done(&dr, &DrController::parameterSyncSucceeded);
+        QSignalSpy failed(&dr, &DrController::parameterSyncFailed);
+        delayParameters = true;
+        const DrParameters params{70, 3000, 0};
+        QVERIFY(!dr.synchronizeParameters({70, 3000, -1}, 1));
+        QVERIFY(!dr.synchronizeParameters(params, 0));
+        QCOMPARE(writes, 0);
+        QVERIFY(dr.synchronizeParameters(params, 1));
+        QVERIFY(!dr.synchronizeParameters(params, 1));
+        QCOMPARE(writes, 3);
+        const auto old = parameterIds;
+        dr.cancelParameterSync();
+        QVERIFY(dr.synchronizeParameters(params, 1));
+        for (int address : old.keys())
+            dr.processParameterReply(address, false, old.value(address));
+        dr.processParameterReply(5, false, 0);
+        dr.processParameterReply(5, false, parameterIds[6]);
+        dr.processParameterReply(7, true, parameterIds[7]);
+        dr.processParameterReply(7, false, parameterIds[7]);
+        dr.processParameterReply(6, true, parameterIds[6]);
+        QVERIFY(dr.parameterSyncActive());
+        QCOMPARE(done.size(), 0);
+        QCOMPARE(failed.size(), 0);
+        dr.processParameterReply(5, true, parameterIds[5]);
+        dr.processParameterReply(5, true, parameterIds[5]);
+        QCOMPARE(done.size(), 1);
+        QVERIFY(!dr.parameterSyncActive());
+    }
+
+    void parameterBatchReentrantCancel()
+    {
+        MyController transport;
+        DrController dr(transport);
+        QSignalSpy done(&dr, &DrController::parameterSyncSucceeded);
+        const DrParameters params{70, 3000, 0};
+        connect(&transport, &MyController::writeDataFinished, &dr, [&](int, bool, quint64) {
+            // 在第一项同步回复时替换批次，旧调用栈返回后不得继续发送。
+            dr.cancelParameterSync();
+            delayParameters = true;
+            QVERIFY(dr.synchronizeParameters(params, 1));
+        });
+        QVERIFY(dr.synchronizeParameters(params, 1));
+        QCOMPARE(writes, 4);
+        QVERIFY(dr.parameterSyncActive());
+        for (int address : parameterIds.keys())
+            dr.processParameterReply(address, true, parameterIds.value(address));
+        QCOMPARE(done.size(), 1);
     }
 
     void parameterConfirmation()

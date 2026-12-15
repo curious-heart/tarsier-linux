@@ -116,6 +116,7 @@ private:
     bool canEditParameters() const;
     bool canWriteParameters() const;
     void initializeController();
+    void onParameterSyncSucceeded();
     void bindMonitoringDisplay();
     void applyDurationRead(quint16 milliseconds);
     void startControllerMonitoring();
@@ -154,11 +155,9 @@ private:
     bool parametersConfirmed = false;
     QString controllerError;
     bool parameterSyncFailed = false;
-    QMap<int, quint64> parameterWrites;
     quint64 timeReadId = 0;
     bool discardTimeRead = false;
     quint64 parameterReadId = 0;
-    QTimer *parameterDeadline;
     QPushButton *syncButton;
     bool waitingForImage = false;
     bool detectorResetRequired = false;
@@ -168,7 +167,6 @@ private:
         AwaitingBusy, Busy, AwaitingImage, Uncertain, Verifying
     };
     ExposureState exposureState = ExposureState::Idle;
-    quint64 nextRequestId = 0;
     quint64 exposureWriteId = 0;
     quint64 statusReadId = 0;
     QTimer *exposureDeadline;

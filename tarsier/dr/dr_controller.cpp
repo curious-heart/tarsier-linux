@@ -1,5 +1,6 @@
 #include "dr_controller.h"
 #include "dr_registers.h"
+#include "dr_parameters.h"
 #include "../mycontroller.h"
 #include <utility>
 
@@ -42,6 +43,11 @@ int batteryPercent(int voltage)
 
 DrController::DrController(MyController &client) : QObject(&client), transport(client)
 {
+    parameterDeadline.setObjectName("parameterDeadline");
+    parameterDeadline.setSingleShot(true);
+    parameterDeadline.setInterval(30000);
+    connect(&parameterDeadline, &QTimer::timeout, this, &DrController::failParameterSync);
+
     rangeTimer.setObjectName("drRangeTimer");
     metersTimer.setObjectName("drMetersTimer");
     batteryTimer.setObjectName("drBatteryTimer");
@@ -68,6 +74,74 @@ DrController::DrController(MyController &client) : QObject(&client), transport(c
         if (stateTimer.isActive())
             readState(currentStation());
     });
+}
+
+quint64 DrController::nextRequestId()
+{
+    if (++lastRequestId == 0)
+        ++lastRequestId;
+    return lastRequestId;
+}
+
+bool DrController::synchronizeParameters(const DrParameters &parameters, int station)
+{
+    if (parameterSyncActive() || station < 1 || station > 247 || !parameters.valid())
+        return false;
+
+    // 首次写入可能同步完成。先登记全部编号，避免误把第一项当成整批完成。
+    const auto values = parameters.registerValues();
+    QMap<int, quint64> batch;
+    for (auto it = values.cbegin(); it != values.cend(); ++it)
+        batch.insert(it.key(), nextRequestId());
+    pendingWrites = batch;
+    parameterDeadline.start();
+    emit parameterSyncStarted();
+
+    for (auto it = values.cbegin(); it != values.cend(); ++it)
+    {
+        // 槽函数可能同步取消或替换批次。旧调用栈不能借用新编号继续写入。
+        const auto id = batch.value(it.key());
+        if (pendingWrites.value(it.key()) != id)
+            break;
+        if (!transport.writeData(it.key(), 1, station, {it.value()}, id))
+        {
+            if (pendingWrites.value(it.key()) == id)
+                failParameterSync();
+            break;
+        }
+    }
+    return true;
+}
+
+void DrController::processParameterReply(int address, bool success, quint64 requestId)
+{
+    if (!requestId || pendingWrites.value(address) != requestId)
+        return;
+    if (!success)
+    {
+        failParameterSync();
+        return;
+    }
+    pendingWrites.remove(address);
+    if (pendingWrites.isEmpty())
+    {
+        parameterDeadline.stop();
+        emit parameterSyncSucceeded();
+    }
+}
+
+void DrController::cancelParameterSync()
+{
+    parameterDeadline.stop();
+    pendingWrites.clear();
+}
+
+void DrController::failParameterSync()
+{
+    if (!parameterSyncActive())
+        return;
+    cancelParameterSync();
+    emit parameterSyncFailed();
 }
 
 void DrController::startMonitoring(std::function<int()> station, bool rangeActive)

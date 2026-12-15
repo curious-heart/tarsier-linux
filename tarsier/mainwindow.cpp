@@ -193,11 +193,6 @@ MainWindow::MainWindow(QWidget *parent)
     verifyIdleButton->setObjectName("verifyIdle");
     statusBar()->addPermanentWidget(verifyIdleButton);
     connect(verifyIdleButton, &QPushButton::clicked, this, &MainWindow::verifyControllerIdle);
-    parameterDeadline = new QTimer(this);
-    parameterDeadline->setSingleShot(true);
-    parameterDeadline->setObjectName("parameterDeadline");
-    parameterDeadline->setInterval(30000);
-    connect(parameterDeadline, &QTimer::timeout, this, &MainWindow::parameterFailure);
     syncButton = new QPushButton(tr("重新同步参数"), this);
     syncButton->setObjectName("syncParameters");
     statusBar()->addPermanentWidget(syncButton);
@@ -222,6 +217,7 @@ MainWindow::MainWindow(QWidget *parent)
 MainWindow::~MainWindow()
 {
     // 先断开设备信号，避免控制器析构时同步通知已经释放的界面。
+    drController->cancelParameterSync();
     stopControllerMonitoring();
     for (auto *timer : findChildren<QTimer *>(QString(), Qt::FindDirectChildrenOnly))
         timer->stop();
@@ -383,10 +379,13 @@ void MainWindow::InitActions(){
         }
         onErrorOccurred(controllerError);
     });
+    connect(drController, &DrController::parameterSyncStarted, this, &MainWindow::refreshDeviceControls);
+    connect(drController, &DrController::parameterSyncSucceeded, this, &MainWindow::onParameterSyncSucceeded);
+    connect(drController, &DrController::parameterSyncFailed, this, &MainWindow::parameterFailure);
     connect(drController, &DrController::durationReadDue, this, [this](int station) {
         if (!timeReadId && canWriteParameters() && parametersConfirmed)
         {
-            timeReadId = ++nextRequestId;
+            timeReadId = drController->nextRequestId();
             drController->readDuration(station, timeReadId);
         }
     });
@@ -537,32 +536,9 @@ bool MainWindow::ConnectionFPD()
 
 void MainWindow::onWriteControllerDataFinished(int cmd_addr, bool ret, quint64 requestId)
 {
-    if (requestId && parameterWrites.value(cmd_addr) == requestId)
-    {
-        if (fpdConnectState == ConnectError || fpdConnectState == Disconnecting
-                || controllerConnectState != Connected)
-            return;
-        if (!ret)
-        {
-            parameterFailure();
-            return;
-        }
-        parameterWrites.remove(cmd_addr);
-        if (parameterWrites.isEmpty())
-        {
-            parameterDeadline->stop();
-            if (!clearPendingExposure())
-            {
-                exposureUncertain(tr("无法清除未完成记录"));
-                return;
-            }
-            parametersConfirmed = true;
-            statusBar()->showMessage(tr("下位机参数已确认"), 5000);
-            startControllerMonitoring();
-            refreshDeviceControls();
-        }
-        return;
-    }
+    if (drController->parameterSyncActive() && controllerConnectState == Connected
+            && fpdConnectState != ConnectError && fpdConnectState != Disconnecting)
+        drController->processParameterReply(cmd_addr, ret, requestId);
     if (cmd_addr != Enm_Controller_Address::ExposureStart || !requestId || requestId != exposureWriteId)
         return;
     exposureWriteId = 0;
@@ -610,7 +586,7 @@ void MainWindow::receivedExposureStatus(quint16 status)
         else
         {
             // 新会话只核对，不自动重写参数。保留总超时覆盖第二次读取。
-            parameterReadId = ++nextRequestId;
+            parameterReadId = drController->nextRequestId();
             controller->readData(VoltSet, 3, SettingCfg::getInstance().getSystemSettingCfg().serverAddress,
                                  parameterReadId);
         }
@@ -731,7 +707,7 @@ bool MainWindow::canExpose() const
 
 bool MainWindow::canEditParameters() const
 {
-    return !unsavedFrame && parameterWrites.isEmpty() && !editingManual && SettingCfg::getInstance().baseConfigValid()
+    return !unsavedFrame && !drController->parameterSyncActive() && !editingManual && SettingCfg::getInstance().baseConfigValid()
             && !changingSettings && !reconnectPending
             && exposureState == ExposureState::Idle
             && (fpdConnectState == Connected || fpdConnectState == Disconnected)
@@ -773,7 +749,7 @@ void MainWindow::refreshDeviceControls()
                                                   : "border-image: url(:/images/fpdSetting-disable.png)");
     const bool connected = fpdConnectState == Connected;
     const bool allowConnect = pzm && (connected || !QFile::exists(pendingPath))
-            && parameterWrites.isEmpty() && !editingManual && !changingSettings && !reconnectPending
+            && !drController->parameterSyncActive() && !editingManual && !changingSettings && !reconnectPending
             && (controllerConnectState == Connected || controllerConnectState == Disconnected)
             && (exposureState == ExposureState::Idle || (connected && exposureState == ExposureState::Uncertain))
             && (fpdConnectState == Disconnected || connected);
@@ -823,7 +799,7 @@ bool MainWindow::requestExposure()
     // 写请求可能同步返回，先锁定入口，再交给下位机。
     stopControllerMonitoring();
     exposureState = ExposureState::AwaitingReply;
-    exposureWriteId = ++nextRequestId;
+    exposureWriteId = drController->nextRequestId();
     exposureDeadline->start();
     // 最短曝光时间为 500 ms，原一秒轮询可能漏掉整个忙状态。
     readExposureStatusTimer->start(200);
@@ -910,7 +886,7 @@ void MainWindow::onFpdConnectStateChanged(int state)
     fpdConnectState = state;
     if (state == Disconnected)
         detectorResetRequired = false;
-    if ((state == Disconnecting || state == ConnectError) && !parameterWrites.isEmpty())
+    if ((state == Disconnecting || state == ConnectError) && drController->parameterSyncActive())
         parameterFailure();
     if (state == ConnectError)
         stopControllerMonitoring();
@@ -941,10 +917,9 @@ void MainWindow::onControllerConnectStateChanged(int state)
         lowBatteryWarning->resetWarning();
         timeReadId = 0;
         discardTimeRead = false;
-        if (!parameterWrites.isEmpty())
+        if (drController->parameterSyncActive())
             parameterSyncFailed = true;
-        parameterWrites.clear();
-        parameterDeadline->stop();
+        drController->cancelParameterSync();
         parametersConfirmed = false;
         if (exposureState == ExposureState::CheckingIdle || exposureState == ExposureState::CheckFailed)
         {
@@ -1193,7 +1168,7 @@ void MainWindow::onReadExposureStatusTimerOutTime(){
             || (!readExposureStatusTimer->isActive() && exposureState != ExposureState::Verifying
                 && exposureState != ExposureState::CheckingIdle))
         return;
-    statusReadId = ++nextRequestId;
+    statusReadId = drController->nextRequestId();
     controller->readData(Enm_Controller_Address::ExposureStatus, 1,
                          SettingCfg::getInstance().getSystemSettingCfg().serverAddress, statusReadId);
 }
@@ -1359,39 +1334,31 @@ void MainWindow::initializeController()
     if (!canWriteParameters())
         return;
     const auto &cfg = SettingCfg::getInstance().getSystemSettingCfg();
-    if (!cfg.exposureValid())
-    {
-        parameterFailure();
-        return;
-    }
     stopControllerMonitoring();
     parameterSyncFailed = false;
     parametersConfirmed = false;
     const DrParameters parameters{cfg.tubeVol, cfg.tubeAmt, cfg.exposureTimeIndex};
-    const auto values = parameters.registerValues();
-    // 先记录整批编号，兼容同步完成、异步乱序和重复回复。
-    for (auto it = values.cbegin(); it != values.cend(); ++it)
-        parameterWrites.insert(it.key(), ++nextRequestId);
-    parameterDeadline->start();
-    refreshDeviceControls();
-    for (auto it = values.cbegin(); it != values.cend(); ++it)
+    if (!drController->synchronizeParameters(parameters, cfg.serverAddress))
+        parameterFailure();
+}
+
+void MainWindow::onParameterSyncSucceeded()
+{
+    if (!clearPendingExposure())
     {
-        const auto id = parameterWrites.value(it.key());
-        if (!id)
-            return;
-        if (!controller->writeData(it.key(), 1, cfg.serverAddress, {it.value()}, id))
-        {
-            parameterFailure();
-            return;
-        }
+        exposureUncertain(tr("无法清除未完成记录"));
+        return;
     }
+    parametersConfirmed = true;
+    statusBar()->showMessage(tr("下位机参数已确认"), 5000);
+    startControllerMonitoring();
+    refreshDeviceControls();
 }
 
 void MainWindow::parameterFailure()
 {
     parameterSyncFailed = true;
-    parameterDeadline->stop();
-    parameterWrites.clear();
+    drController->cancelParameterSync();
     parametersConfirmed = false;
     stopControllerMonitoring();
     if (controllerConnectState == Connected)
