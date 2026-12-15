@@ -14,8 +14,7 @@
 #include <QHBoxLayout>
 #include <QCryptographicHash>
 #include <QMutex>
-#include <QUuid>
-#include <limits>
+#include "image/frame_storage.h"
 #include <utility>
 #include <QKeyEvent>
 #include <QDebug>
@@ -41,10 +40,6 @@ static const int sg_pzm_fpd_connection_time = 30; //30s.
 //static int rangeStatus=0;//范围指示未启动
 //static bool dDriveState;//D盘是否存在
 //static QImage *img=NULL;
-static const char* sg_image_file_format_tif = ".tif";
-
-static const char* sg_img_save_fail_err_msg_1 = "图片文件保存失败！";
-
 namespace {
 const QString pendingPath = QStringLiteral("data/.exposure-pending");
 
@@ -98,37 +93,6 @@ struct MainWindow::FrameInbox
     FrameTag tag;
 };
 
-// 原始像素和首次生成的文件名一起保留。重试不从已反色、调窗的预览反推像素。
-struct MainWindow::FrameFiles
-{
-    std::shared_ptr<char> pixels;
-    QImage view;
-    QString stem;
-    QString extension;
-    QString directory;
-
-    bool save(QString destination) const
-    {
-        bool rawSaved = false;
-        bool tiffSaved = false;
-        QString rawDir = destination + "/" + extension.mid(1);
-        if (mkpth_if_not_exists(rawDir))
-        {
-            QSaveFile raw(rawDir + "/" + stem + extension);
-            const auto bytes = view.sizeInBytes();
-            rawSaved = raw.open(QIODevice::WriteOnly) && raw.write(pixels.get(), bytes) == bytes && raw.commit();
-        }
-        if (mkpth_if_not_exists(destination))
-        {
-            QSaveFile tiff(destination + "/" + stem + sg_image_file_format_tif);
-            tiffSaved = tiff.open(QIODevice::WriteOnly) && view.save(&tiff, "TIFF") && tiff.commit();
-        }
-        if (!rawSaved || !tiffSaved)
-            DIY_LOG(LOG_ERROR, QString("PZM 保存结果：AOF=%1 TIFF=%2").arg(rawSaved).arg(tiffSaved));
-        return rawSaved && tiffSaved;
-    }
-};
-
 void MainWindow::setupSaveActions()
 {
     // 常驻状态栏，不会被“下位机已空闲”等临时消息覆盖。
@@ -149,7 +113,7 @@ void MainWindow::setupSaveActions()
     statusBar()->addPermanentWidget(saveActions);
     connect(retry, &QPushButton::clicked, this, [this] {
         if (unsavedFrame)
-            retryFrameSave(unsavedFrame->directory);
+            retryFrameSave(unsavedFrame->directory());
     });
     connect(saveAs, &QPushButton::clicked, this, &MainWindow::on_saveImage_clicked);
     connect(discard, &QPushButton::clicked, this, [this] {
@@ -2258,25 +2222,13 @@ QString MainWindow::get_exposure_info_str()
 void MainWindow::receiveFrame(const FrameTag &tag, const std::shared_ptr<char> &data,
                               int width, int height, int bits)
 {
-    if (!data || width <= 0 || height <= 0 || (bits != 8 && bits != 16)
-            || qint64(width) * height > std::numeric_limits<int>::max() / (bits / 8))
+    const ImageFrame frame(data, width, height, bits);
+    if (frame.isNull())
     {
-        DIY_LOG(LOG_ERROR, "PZM 图像尺寸或位深无效");
+        DIY_LOG(LOG_ERROR, "PZM 图像尺寸或位深无效，无法创建原图");
         return;
     }
-    // 现有封装按紧密排列分配，实际 SDK 缓冲长度和行跨度仍需在适配时核对。
-    const int stride = width * (bits / 8);
-    const int bytes = stride * height;
-    const auto format = bits == 8 ? QImage::Format_Grayscale8 : QImage::Format_Grayscale16;
-    const QImage view(reinterpret_cast<const uchar *>(data.get()), width, height, stride, format);
-    if (view.isNull())
-    {
-        DIY_LOG(LOG_ERROR, sg_img_save_fail_err_msg_1);
-        return;
-    }
-
-    const auto digest = QCryptographicHash::hash(QByteArray::fromRawData(data.get(), bytes),
-                                                QCryptographicHash::Sha256);
+    const auto digest = frame.digest();
     // 相同内容只能作为疑似重复的证据，不能用内容不同来证明物理采集归属。
     const bool duplicate = recentFrameHashes.contains(digest);
     if (!duplicate)
@@ -2288,14 +2240,9 @@ void MainWindow::receiveFrame(const FrameTag &tag, const std::shared_ptr<char> &
     const bool current = waitingForImage && activeCapture && tag.capture == activeCapture
             && tag.attempt == connectionAttempt && fpdConnectState == Connected
             && !detectorResetRequired && !duplicate;
-    const QString id = common_tool_get_curr_dt_str() + "_" + QUuid::createUuid().toString(QUuid::WithoutBraces);
-    const QString label = current ? tag.parameters : QStringLiteral("unconfirmed");
-    const QString stem = id + "_" + label + "_" + tag.manufacturer;
-    QString directory = QStringLiteral("./captures/") + common_tool_get_curr_date_str();
-    if (!current)
-        directory += "/unconfirmed";
-    FrameFiles files{data, view, stem, tag.extension, directory};
-    const bool saved = files.save(directory);
+    FrameStorage files(frame, current, tag.parameters, tag.manufacturer, tag.extension);
+    const QString id = files.imageId();
+    const bool saved = files.save(files.directory());
     if (!current)
     {
         // 未确认帧单独保存，不覆盖当前预览、参数或故障锁定。
@@ -2307,11 +2254,10 @@ void MainWindow::receiveFrame(const FrameTag &tag, const std::shared_ptr<char> &
     }
     if (!saved)
     {
-        unsavedFrame.reset(new FrameFiles(std::move(files)));
+        unsavedFrame.reset(new FrameStorage(std::move(files)));
         refreshDeviceControls();
     }
-    // 预览独立持有像素。窗宽窗位逻辑以 16 位处理，原始保存保留输入位深。
-    const QImage preview = bits == 16 ? view.copy() : view.convertToFormat(QImage::Format_Grayscale16);
+    const QImage preview = frame.preview();
     if (preview.isNull())
     {
         exposureUncertain(tr("创建图像预览失败"));

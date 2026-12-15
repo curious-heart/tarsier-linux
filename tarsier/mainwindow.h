@@ -27,6 +27,7 @@ namespace Ui {
 }
 QT_END_NAMESPACE
 
+class FrameStorage;
 class CPZM_Fpd;
 class MyController;
 class SystemSetting;
@@ -96,8 +97,7 @@ private:
     void on_pzm_fpd_comm_sig(int evt, int sn_id = -1, QString sn_str = "");
     struct FrameInbox;
     struct FrameTag;
-    struct FrameFiles;
-    std::unique_ptr<FrameFiles> unsavedFrame;
+    std::unique_ptr<FrameStorage> unsavedFrame;
     QWidget *saveActions;
     QString imageNum;
     void setupSaveActions();

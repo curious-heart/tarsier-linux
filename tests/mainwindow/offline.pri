@@ -21,3 +21,5 @@ FORMS += $$app/mainwindow.ui $$app/ExpoParamSettingdialog.ui $$app/exitsystem.ui
 RESOURCES += $$app/source.qrc
 
 SOURCES += $$app/dr/dr_parameters.cpp
+SOURCES += $$app/image/image_frame.cpp $$app/image/frame_storage.cpp
+HEADERS += $$app/image/image_frame.h $$app/image/frame_storage.h

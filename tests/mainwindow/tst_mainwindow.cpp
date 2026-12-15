@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <thread>
 #include "mainwindow.h"
+#include "image/frame_storage.h"
+#include <limits>
 #include "exitsystem.h"
 #include "maskwidget.h"
 #include "imagelabel.h"
@@ -938,6 +940,45 @@ private slots:
         }
         label.loadImage({}, {}, true);
         QCOMPARE(released, 64);
+    }
+
+    void invalidImageFrame()
+    {
+        const std::shared_ptr<char> data(new char[2](), std::default_delete<char[]>());
+        QVERIFY(ImageFrame({}, 1, 1, 8).isNull());
+        QVERIFY(ImageFrame(data, 0, 1, 8).isNull());
+        QVERIFY(ImageFrame(data, 1, -1, 8).isNull());
+        QVERIFY(ImageFrame(data, 1, 1, 14).isNull());
+        const ImageFrame oversized(data, std::numeric_limits<int>::max(), 1, 16);
+        QVERIFY(oversized.isNull());
+        const FrameStorage files(oversized, true, "test", "PZM", ".aof");
+        QVERIFY(!files.save(files.directory()));
+    }
+
+    void originalFrameLifetime()
+    {
+        const QByteArray expected = QByteArray::fromHex("0102030405060708090a0b0c");
+        std::shared_ptr<char> data(new char[expected.size()], std::default_delete<char[]>());
+        std::copy(expected.cbegin(), expected.cend(), data.get());
+        const std::weak_ptr<char> owner = data;
+        QImage preview;
+        {
+            ImageFrame frame(data, 3, 2, 16);
+            QVERIFY(!frame.isNull());
+            preview = frame.preview();
+            QVERIFY(!preview.isNull());
+            preview.fill(0);
+            const FrameStorage files(frame, true, "test", "PZM", ".aof");
+            data.reset();
+            frame = ImageFrame({}, 0, 0, 0);
+            QVERIFY(!owner.expired());
+            QVERIFY(files.save(files.directory()));
+            QFile raw(files.directory() + "/aof/" + files.imageId() + "_test_PZM.aof");
+            QVERIFY(raw.open(QIODevice::ReadOnly));
+            QCOMPARE(raw.readAll(), expected);
+        }
+        QVERIFY(owner.expired());
+        QCOMPARE(preview.size(), QSize(3, 2));
     }
 
     void packedFrame_data()
