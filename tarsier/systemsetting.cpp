@@ -43,14 +43,28 @@ void SystemSetting::showEvent(QShowEvent *event)
     QDialog::showEvent(event);
 }
 
+#ifdef TARSIER_TEST_PORTS
+QMap<QString, QString> SystemSetting::testPorts;
+#endif
+
+static QMap<QString, QString> serialPorts()
+{
+#ifdef TARSIER_TEST_PORTS
+    return SystemSetting::testPorts;
+#else
+    QMap<QString, QString> ports;
+    for (const auto &port : QSerialPortInfo::availablePorts())
+        ports.insert(port.portName(), port.systemLocation());
+    return ports;
+#endif
+}
+
 bool SystemSetting::interfaceAvailable(const QString &name)
 {
     if (name == gs_hvCtrlIntfName_NIC)
         return true;
-    for (const auto &port : QSerialPortInfo::availablePorts())
-        if (port.portName() == name)
-            return true;
-    return false;
+    const auto ports = serialPorts();
+    return !name.isEmpty() && (ports.contains(name) || !ports.key(name).isEmpty());
 }
 
 void SystemSetting::updateAcceptButton()
@@ -64,8 +78,10 @@ void SystemSetting::reloadSettings()
     auto &cfg = SettingCfg::getInstance();
     const auto &ssc = cfg.getSystemSettingCfg();
     ui->hvCtrlIntf->clear();
-    for (const auto &port : QSerialPortInfo::availablePorts())
-        ui->hvCtrlIntf->addItem(port.portName());
+    const auto ports = serialPorts();
+    // 已配置的完整路径原样回显和保存，避免改变历史恢复记录的哈希输入。
+    for (auto it = ports.cbegin(); it != ports.cend(); ++it)
+        ui->hvCtrlIntf->addItem(it.value() == ssc.hvCtrlIntfName ? it.value() : it.key());
     ui->hvCtrlIntf->addItem(gs_hvCtrlIntfName_NIC);
     ui->hvCtrlIntf->setPlaceholderText(ssc.hvCtrlIntfName.isEmpty()
             ? tr("请选择下位机接口") : tr("%1 不可用，请重新选择").arg(ssc.hvCtrlIntfName));

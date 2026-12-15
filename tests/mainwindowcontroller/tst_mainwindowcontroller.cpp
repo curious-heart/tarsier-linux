@@ -6,7 +6,13 @@
 #include "mycontroller.h"
 #include "settingcfg.h"
 
-// 真实主窗口和 MyController。仅与临时配置中指定的本机回环服务通信。
+#include "systemsetting.h"
+#include "../mycontroller/ptyhelper.h"
+#include <QStatusBar>
+#include <QMessageBox>
+#include <QModbusRtuSerialMaster>
+
+// 正式主窗口和控制器仅使用回环服务或自建伪终端。
 class WindowControllerTest : public QObject
 {
     Q_OBJECT
@@ -60,6 +66,50 @@ class WindowControllerTest : public QObject
         replyRead(peer->read(12), QByteArray::fromHex("005a"));
     }
 
+    static QByteArray rtu(const char *hex)
+    {
+        auto bytes = QByteArray::fromHex(hex);
+        quint16 crc = 0xffff;
+        for (uchar byte : bytes)
+        {
+            crc ^= byte;
+            for (int bit = 0; bit < 8; ++bit)
+                crc = (crc >> 1) ^ ((crc & 1) ? 0xa001 : 0);
+        }
+        return bytes + char(crc) + char(crc >> 8);
+    }
+
+    static QByteArray frame(QFile &master)
+    {
+        QByteArray data;
+        for (int i = 0; i < 200 && data.size() < 8; ++i)
+        {
+            QTest::qWait(5);
+            char bytes[32];
+            auto n = ::read(master.handle(), bytes, sizeof bytes);
+            if (n > 0)
+                data.append(bytes, int(n));
+        }
+        return data;
+    }
+
+    static void answer(QFile &master, const QByteArray &data)
+    {
+        QCOMPARE(::write(master.handle(), data.constData(), data.size()), ssize_t(data.size()));
+    }
+
+    void selectPort(const QString &name)
+    {
+        QTimer::singleShot(0, this, [name] {
+            auto *dialog = qobject_cast<SystemSetting *>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            auto *box = dialog->findChild<QComboBox *>("hvCtrlIntf");
+            box->setCurrentIndex(box->findText(name));
+            dialog->accept();
+        });
+        button("systemSetting")->click();
+    }
+
 private slots:
     void initTestCase()
     {
@@ -67,7 +117,7 @@ private slots:
         QVERIFY(sandbox.isValid() && QDir::setCurrent(sandbox.path()));
         QVERIFY(QDir().mkdir("data"));
         QVERIFY(QFile::copy(xml, "data/base.xml"));
-        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+
     }
     void cleanupTestCase() { QVERIFY(QDir::setCurrent(original)); }
     void init()
@@ -76,23 +126,150 @@ private slots:
             QVERIFY(QFile::remove("data/.exposure-pending"));
         QSettings ini("data/settingCfg.ini", QSettings::IniFormat);
         ini.clear();
-        ini.setValue("System/hvCtrlIntfName", "NIC");
+        const bool serial = QByteArray(QTest::currentTestFunction()).startsWith("serial");
+        if (!serial && !server.isListening())
+            QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+        ini.setValue("System/hvCtrlIntfName", serial ? "" : "NIC");
         ini.setValue("Fpd/fpdName", "None");
         ini.setValue("Mb_TCP/IP_Addr", "127.0.0.1");
-        ini.setValue("Mb_TCP/TCP_Port", server.serverPort());
+        ini.setValue("Mb_TCP/TCP_Port", serial ? 502 : server.serverPort());
         ini.setValue("RtuSerial/timeout", 5000);
         ini.sync();
         QCOMPARE(ini.status(), QSettings::NoError);
         auto &cfg = SettingCfg::getInstance();
         cfg.readSettingConfig();
+        if (serial)
+            return;
         QCOMPARE(cfg.getSystemSettingCfg().mb_tcp_ip_addr, QString("127.0.0.1"));
         QCOMPARE(cfg.getSystemSettingCfg().mb_tcp_port, int(server.serverPort()));
+        if (QByteArray(QTest::currentTestFunction()) == "tcpRefusedThenReconnect")
+            server.close();
         window.reset(new MainWindow);
     }
     void cleanup()
     {
         window.reset();
         peer.reset();
+    }
+
+    void serialSelection()
+    {
+        SystemSetting::testPorts = {{"ttyUSB0", "/dev/ttyUSB0"}, {"ttyACM0", "/dev/ttyACM0"}};
+        auto &cfg = SettingCfg::getInstance().getSystemSettingCfg();
+        for (QString name : QStringList{"", "COM3", "/dev/ttyUSB9", "ttyUSB0", "/dev/ttyACM0", "NIC"})
+        {
+            cfg.hvCtrlIntfName = name;
+            SystemSetting dialog;
+            auto *box = dialog.findChild<QComboBox *>("hvCtrlIntf");
+            const bool valid = name == "ttyUSB0" || name == "/dev/ttyACM0" || name == "NIC";
+            QCOMPARE(SystemSetting::interfaceAvailable(name), valid);
+            QCOMPARE(box->currentIndex() >= 0, valid);
+            dialog.accept();
+            QCOMPARE(dialog.applySelection(), valid);
+            QCOMPARE(cfg.hvCtrlIntfName, name);
+        }
+        cfg.hvCtrlIntfName = "ttyUSB0";
+        SystemSetting dialog;
+        SystemSetting::testPorts.clear();
+        dialog.accept();
+        QVERIFY(!dialog.applySelection());
+    }
+
+    void serialReconnect()
+    {
+        QFile first, second;
+        const auto port = createPty(first);
+        const auto next = createPty(second);
+        QVERIFY(port.startsWith("/dev/pts/") && next.startsWith("/dev/pts/") && next != port);
+        SystemSetting::testPorts = {{port, port}};
+        auto &cfg = SettingCfg::getInstance().getSystemSettingCfg();
+        cfg.hvCtrlIntfName = port;
+        QSerialPort holder(port);
+        QVERIFY(holder.open(QIODevice::ReadWrite));
+        window.reset(new MainWindow);
+        QTRY_VERIFY(button("systemSetting")->isEnabled());
+        QVERIFY(window->statusBar()->currentMessage().contains(port));
+        QVERIFY(window->statusBar()->currentMessage().contains("占用"));
+        holder.close();
+        selectPort(port);
+        QCOMPARE(frame(first), rtu("0103000b0001"));
+        SystemSetting::testPorts = {{next, next}};
+        first.close();
+        QTRY_VERIFY(button("systemSetting")->isEnabled());
+        QVERIFY(window->statusBar()->currentMessage().contains(port));
+        QVERIFY(window->statusBar()->currentMessage().contains("首次读取"));
+        QCOMPARE(cfg.hvCtrlIntfName, port);
+        QVERIFY(!button("exposure")->isEnabled());
+        selectPort(next);
+        QCOMPARE(cfg.hvCtrlIntfName, next);
+        QCOMPARE(frame(second), rtu("0103000b0001"));
+        answer(second, rtu("0103020000"));
+        for (auto hex : {"010600050046", "010600060bb8", "0106000701f4"})
+        {
+            QVERIFY(!button("exposure")->isEnabled());
+            QCOMPARE(frame(second), rtu(hex));
+            answer(second, rtu(hex));
+        }
+        QTRY_VERIFY(button("exposure")->isEnabled());
+    }
+
+    void serialRecovery()
+    {
+        QFile master;
+        const auto port = createPty(master);
+        QVERIFY(port.startsWith("/dev/pts/"));
+        SystemSetting::testPorts = {{"ttyUSB0", port}};
+        auto &cfg = SettingCfg::getInstance().getSystemSettingCfg();
+        cfg.hvCtrlIntfName = port;
+        QFile pending("data/.exposure-pending");
+        for (const auto &endpoint : QStringList{"ttyUSB0", port})
+        {
+            QVERIFY(pending.open(QIODevice::WriteOnly));
+            QCOMPARE(pending.write(QCryptographicHash::hash(endpoint.toUtf8() + "/1",
+                        QCryptographicHash::Sha256).toHex()), qint64(64));
+            pending.close();
+            window.reset(new MainWindow);
+            if (endpoint == port)
+                QTimer::singleShot(0, this, [] {
+                    auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+                    QVERIFY(box);
+                    box->button(QMessageBox::No)->click();
+                });
+            button("verifyIdle")->click();
+            if (endpoint != port)
+                QVERIFY(window->statusBar()->currentMessage().contains("不符"));
+            QVERIFY(pending.exists());
+            QVERIFY(!button("exposure")->isEnabled());
+            QVERIFY(!window->findChild<QModbusRtuSerialMaster *>());
+            window.reset();
+        }
+        window.reset(new MainWindow);
+        QTimer::singleShot(0, this, [] {
+            auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            QVERIFY(box);
+            box->button(QMessageBox::Yes)->click();
+        });
+        button("verifyIdle")->click();
+        QCOMPARE(frame(master), rtu("0103000b0001"));
+        answer(master, rtu("0103020000"));
+        QCOMPARE(frame(master), rtu("010300050003"));
+        QVERIFY(pending.exists());
+        answer(master, rtu("01030600460bb801f4"));
+        QTRY_VERIFY(!pending.exists());
+        QVERIFY(button("exposure")->isEnabled());
+    }
+
+    void tcpRefusedThenReconnect()
+    {
+        const auto port = SettingCfg::getInstance().getSystemSettingCfg().mb_tcp_port;
+        QTRY_VERIFY(button("systemSetting")->isEnabled());
+        const auto message = window->statusBar()->currentMessage();
+        QVERIFY2(message.contains(QString("127.0.0.1:%1").arg(port)), qPrintable(message));
+        QVERIFY(!button("exposure")->isEnabled());
+        QVERIFY(server.listen(QHostAddress::LocalHost, port));
+        QVERIFY(!server.hasPendingConnections());
+        selectPort("NIC");
+        startIdle();
     }
 
     void firstReadDisconnected()

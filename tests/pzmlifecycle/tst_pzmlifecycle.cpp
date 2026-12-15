@@ -4,12 +4,14 @@
 #include "logger.h"
 #include "pzm/pzm_fpd.h"
 #include "mock.h"
+#include "settingcfg.h"
 
 static Mock sdk;
 extern "C" Mock *mockState() { return &sdk; }
 
-// 网络校验由主窗口套件独立覆盖；本套件只加载构建目录里的模拟库。
-bool CPZM_Fpd::checkNetwork(ip_intf_type_t) { return true; }
+// 正式网络校验和正式 SDK 封装，仅替换网卡快照和动态库。
+static QList<FpdNetworkInterface> interfaces;
+QList<FpdNetworkInterface> fpdNetworkInterfaces() { return interfaces; }
 bool mkpth_if_not_exists(QString &) { return true; }
 
 class LifecycleTest : public QObject
@@ -25,12 +27,54 @@ class LifecycleTest : public QObject
         return handle != nullptr;
     }
 
+    QTemporaryDir sandbox;
+    const QString original = QDir::currentPath();
+
 private slots:
+    void initTestCase()
+    {
+        QVERIFY(sandbox.isValid() && QDir::setCurrent(sandbox.path()));
+    }
+
+    void cleanupTestCase() { QVERIFY(QDir::setCurrent(original)); }
+
     void init()
     {
         sdk = Mock();
+        model.host_ip = "192.0.2.10";
+        SettingCfg::getInstance().getFpdSettingCfg().interfaceName.clear();
+        interfaces = {{3, "wifi0", QNetworkInterface::Wifi,
+                       QNetworkInterface::IsUp | QNetworkInterface::IsRunning, {model.host_ip}}};
         model.api_lib_pfn = QCoreApplication::applicationDirPath() + "/libMockComApi.so";
         QVERIFY(QFileInfo::exists(model.api_lib_pfn));
+    }
+
+    void networkBeforeSdk()
+    {
+        CPZM_Fpd fpd;
+        auto &name = SettingCfg::getInstance().getFpdSettingCfg().interfaceName;
+        interfaces.append({4, "wifi1", QNetworkInterface::Wifi, interfaces.first().flags, {model.host_ip}});
+        QVERIFY(!fpd.connect_to_fpd(&model));
+        QVERIFY(!mockLoaded());
+        QCOMPARE(sdk.init, 0);
+        name = "wifi1";
+        QVERIFY(fpd.connect_to_fpd(&model));
+        QCOMPARE(fpd.get_fpd_used_if_idx(), 4);
+        QCOMPARE(sdk.open, 1);
+        QVERIFY(fpd.disconnect_from_fpd(&model));
+
+        // 原接口消失，另一网卡仍同址。指定名称时不得自动回退。
+        interfaces.removeLast();
+        QVERIFY(!fpd.connect_to_fpd(&model));
+        QVERIFY(fpd.networkCheckSummary().isEmpty());
+        QVERIFY(!fpd.pzm_ip_set_ok());
+        QCOMPARE(sdk.init, 1);
+        QCOMPARE(sdk.open, 1);
+        interfaces.append({7, name, QNetworkInterface::Ethernet, interfaces.first().flags, {model.host_ip}});
+        QVERIFY(fpd.connect_to_fpd(&model, IP_INTF_ETHERNET));
+        QCOMPARE(fpd.get_fpd_used_if_idx(), 7);
+        QCOMPARE(sdk.open, 2);
+        QVERIFY(fpd.disconnect_from_fpd(&model));
     }
 
     void rollback_data()

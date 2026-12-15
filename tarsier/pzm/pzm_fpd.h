@@ -27,6 +27,9 @@ public:
     bool pzm_get_fpd_batt(int *bat_remain, int* bat_full);
     int get_fpd_used_if_idx() {return m_fpd_used_if_idx;}
 
+    // 最近一次只读校验的快照，不代表 SDK 绑定的接口。
+    QString networkCheckSummary() const { return m_networkCheckSummary; }
+
     /*Callback functions*/
     static BOOL FuncLinkCallBack(INT16 nEvent); /*EVENT_LINKUP*/
     static BOOL FuncLinkexCallBack(INT16 npara); /*EVENT_LINKUPEX*/
@@ -47,6 +50,7 @@ private:
     bool m_lib_loaded = false;
     fpd_model_info_t* m_model_info = nullptr; //this var is set by parent, so do not delete it here.
     int m_fpd_used_if_idx = -1;
+    QString m_networkCheckSummary;
 
     QMutex m_statusMutex;
     int m_beatsUntilRefresh = 0;

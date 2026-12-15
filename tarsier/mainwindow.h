@@ -154,6 +154,7 @@ private:
     bool changingSettings = false;
     bool editingManual = false;
     bool parametersConfirmed = false;
+    QString controllerError;
     bool parameterSyncFailed = false;
     QMap<int, quint64> parameterWrites;
     quint64 timeReadId = 0;

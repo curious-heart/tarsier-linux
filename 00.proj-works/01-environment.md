@@ -205,7 +205,7 @@ interfaceName=enp3s0
 沿用阶段 3.1 的独立构建命令，将 `out` 改为 `$root/build/stage3.2`，在套件列表末尾追加 `pzmlifecycle`。主程序只构建。两个控制器测试需要回环监听权限。
 
 - `pzmapi` 只对真实库做动态加载、符号解析和卸载。
-- `pzmlifecycle` 编译正式 `pzm_fpd.cpp`，qmake 在构建目录生成 `libMockComApi.so`，测试只指定该模拟库的绝对路径。网卡检查和模板目录创建由替身隔离。使用 Linux `RTLD_NOLOAD` 验证库驻留状态，清理失败场景在独立子进程内运行。
+- `pzmlifecycle` 编译正式 `pzm_fpd.cpp`，qmake 在构建目录生成 `libMockComApi.so`，测试只指定该模拟库的绝对路径。阶段 6.3 起使用正式网卡检查，网卡枚举和模板目录创建由替身隔离。使用 Linux `RTLD_NOLOAD` 验证库驻留状态，清理失败场景在独立子进程内运行。
 
 在仓库根目录进行 UBSan 陷阱模式复测，关闭 vptr 检查：
 
@@ -256,3 +256,77 @@ Qt Creator 使用 Desktop Qt 5.15.2 GCC 64bit，重新运行 qmake 并构建即�
 - 退出确认只关闭 Tarsier，仍受未保存原图保护。需要关机或休眠时请使用操作系统功能。系统设置两项时间均禁用并显示“暂不支持”，旧 INI 的 `System/sleepTime`、`System/shutdownTime` 不再读取或改写。
 - 原 `RtuSerial/isAutoOff=1` 仅控制收到电池电压数据时的提醒，默认 0。普通轮询读取电量百分比（寄存器 14），不额外请求电压（寄存器 15）。百分比仍按原规则显示颜色。收到电压时沿用原有阈值，低电压提示可延后十分钟；更低一级立即提示。电压恢复或控制器断开后清除提醒。
 - 采用阶段 3.1 的目录外构建命令，将输出目录改为 `build/stage4`，套件列表为 `tarsier fpdsettings mainwindow mycontroller mainwindowcontroller pzmapi pzmlifecycle`，主程序仅构建。两个控制器套件需要回环监听权限。可在主窗口测试目录执行 `QT_QPA_PLATFORM=offscreen ./tst_mainwindow exitOnlyClosesApplication lowBatteryOnlyWarns`，在设置测试目录执行 `QT_QPA_PLATFORM=offscreen ./tst_fpdsettings unsupportedPowerOptions`。
+
+## 阶段 6.1 串口接续检查
+
+使用普通用户及 Qt 5.15.2。测试自行创建 `/dev/pts/` 伪终端，权限用例只临时修改自建从端，root 运行时跳过此用例。无需打开物理串口或修改串口用户组。只选串口用例时无需监听网络，完整控制器套件仍需本机回环监听权限。
+
+```bash
+(
+  set -e
+  root="$PWD"
+  for suite in fpdsettings mycontroller; do
+    mkdir -p "$root/build/stage6.1/$suite"
+    cd "$root/build/stage6.1/$suite"
+    "$HOME/Qt/5.15.2/gcc_64/bin/qmake" "$root/tests/$suite/$suite.pro" -spec linux-g++ CONFIG+=debug
+    make -j6
+    if test "$suite" = mycontroller; then
+      timeout 30 ./tst_mycontroller serialOpenFailure serialHangup serialQueueAborted
+    fi
+    QT_QPA_PLATFORM=offscreen timeout 60 "./tst_$suite"
+  done
+)
+```
+
+## 阶段 6.1 正式实现及完整复测
+
+新部署的 `System/hvCtrlIntfName` 默认为空。已有 INI 不被覆盖。设置每次打开时枚举 Qt 串口，支持短名和枚举对应的完整路径，已配置的完整路径原样保存。空值、COM3 和未匹配接口需手动选择。NIC 仍为 TCP 选项。枚举成功不能证明端口可打开。故障解除后重新打开系统设置，核对接口后确认。
+
+沿用阶段 4 的七个构建目标，在仓库根目录执行以下命令。完整控制器套件需要本机回环监听权限。仅验证 RTU 时可在各测试输出目录执行上面的控制器专项命令和 `QT_QPA_PLATFORM=offscreen timeout 30 ./tst_mainwindowcontroller serialSelection serialReconnect serialRecovery`。
+
+```bash
+(
+  set -e
+  root="$PWD"
+  for suite in tarsier fpdsettings mainwindow mycontroller mainwindowcontroller pzmapi pzmlifecycle; do
+    mkdir -p "$root/build/stage6.1/full/$suite"
+    cd "$root/build/stage6.1/full/$suite"
+    src="$root/tests/$suite"
+    if test "$suite" = tarsier; then src="$root/tarsier"; fi
+    "$HOME/Qt/5.15.2/gcc_64/bin/qmake" "$src/$suite.pro" -spec linux-g++ CONFIG+=debug
+    make -j6
+    if test "$suite" != tarsier; then
+      QT_QPA_PLATFORM=offscreen timeout 60 "./tst_$suite" -silent
+    fi
+  done
+)
+```
+
+`/dev/serial/by-id/` 链接在适配器提供稳定唯一标识且系统生成相应链接时有助于跨端口换号定位。无序列号、重复序列号或更换适配器时无法依赖这一点，且适配器身份不能证明所接下位机身份。本次未引入别名解析或自动迁移。待实机核对链接生成、跨 USB 插口及重启后的稳定性、多只同型号适配器的区分能力。
+
+## 阶段 6.2 Modbus TCP 离线复测
+
+沿用阶段 6.1 完整复测命令，将输出目录改为 `build/stage6.2/full`。两个控制器套件需允许本机回环监听。专项测试可在相应输出目录运行：
+
+```bash
+QT_QPA_PLATFORM=offscreen timeout 60 ./tst_mycontroller tcpConnectDeadline tcpReadRecovery retireBeforeReconnect noWriteRetry
+QT_QPA_PLATFORM=offscreen timeout 60 ./tst_mainwindowcontroller tcpRefusedThenReconnect firstReadDisconnected busyThenReadOnlyRecovery interruptedRestart
+```
+
+连接期限固定为 30 秒，独立于单次 Modbus 请求的 timeout。测试检查计时器配置，在回环连接通知到达前直接触发 timeout 信号。拒绝连接、回复不完整导致的请求超时、分段应答和对端关闭使用本机回环套接字。未模拟现场链路丢包或真实 TCP 建连等待。
+
+## 阶段 6.3 PZM 多网卡和路由
+
+沿用 6.1 完整构建命令，将目录改为 `build/stage6.3/full`。主窗口套件的 networkSelection 和 networkRetry 使用模拟网卡快照。pzmlifecycle 新增 networkBeforeSdk，使用正式网络校验、正式封装和模拟动态库。路由工具使用 Python 3 标准库，独立于主工程。仓库根目录执行 `python3 -B -m unittest discover -s tests/pzmroute`，全部路由查询均由模拟数据代替。
+
+### 现场核对（待实机验证）
+
+1. 确认目标型号及本机静态 IPv4。鼠标悬停 IP 标签查看最近一次连接前匹配的接口、介质、索引及同址提示。指定 interfaceName 仅约束本次应用校验。其他已启用接口同址时需核对路由。即使没有同址提示，同网段或策略路由也可能影响出口。
+2. 从设备配置取得探测器实际单播 IPv4。不可将 base.xml 的 host_ip 当作探测器地址。若地址未知，保留待验证。现场可将接口名、本机地址、探测器地址分别赋给以下变量，使用安装有 iproute2 的普通用户环境运行：
+
+```bash
+python3 tests/pzmroute/check_route.py "$interface" "$host_ipv4" "$detector_ipv4"
+```
+
+工具仅执行 `ip -4 -j route get`，分别查询默认选源及指定本机源地址的路由，不指定出口、不向目标发送数据。退出码 0 表示两次出口及默认首选源地址符合预期，1 表示不一致或首选源地址未知，2 表示参数或查询错误。主程序不调用此脚本。
+3. SDK 4.4.1 使用运行目录 PCConfig.ini，仓库模板 HostIPAddr 留空。工程调用 COM_Open(nullptr)，NetCom.h 的参数名为 psn，调用链没有传入匹配的网卡索引。不能从模板字段推断 SDK 内部选路。现场需分别核实 4343Z 和 3543Z 的单网卡、双网卡及重连场景，对照应用校验、系统路由、现场可用的 SDK 日志或接口流量证据及上线事件。仅保留脱敏结论，不保存报文或图像。单播路由查询不能证明发现报文、广播或实际 SDK 套接字路径。

@@ -5,6 +5,7 @@
 #include <QTcpSocket>
 #include <QScopedValueRollback>
 #include <QTimer>
+#include <QSerialPort>
 
 MyController::MyController(QObject *parent) : QObject(parent) {}
 
@@ -55,13 +56,22 @@ int MyController::ConnectionController()
     modbusDevice->setNumberOfRetries(0);
     connect(modbusDevice, &QModbusClient::errorOccurred, this, &MyController::onModbusErrorOccurred);
     connect(modbusDevice, &QModbusClient::stateChanged, this, &MyController::onModbusStateChanged);
-    QTimer::singleShot(30000, this, [this, session] {
+    // 连接期限独立于单次 Modbus 请求超时，随本次客户端一起释放。
+    auto *deadline = new QTimer(modbusDevice);
+    deadline->setObjectName("connectionDeadline");
+    deadline->setSingleShot(true);
+    connect(deadline, &QTimer::timeout, this, [this, session] {
         if (session == generation && modbusDevice && modbusDevice->state() == QModbusDevice::ConnectingState)
         {
             emit modbusErrorOccurred(tr("下位机连接超时"));
             DisconnectionController();
         }
     });
+    connect(modbusDevice, &QModbusClient::stateChanged, deadline, [deadline](QModbusDevice::State state) {
+        if (state != QModbusDevice::ConnectingState)
+            deadline->stop();
+    });
+    deadline->start(30000);
     return modbusDevice->connectDevice() ? 0 : 2;
 }
 
@@ -205,7 +215,22 @@ void MyController::onModbusErrorOccurred(QModbusDevice::Error error)
 {
     if (sender() != modbusDevice || closing || error == QModbusDevice::NoError)
         return;
-    emit modbusErrorOccurred(modbusDevice->errorString());
+    QString message = modbusDevice->errorString();
+    if (auto *port = qobject_cast<QSerialPort *>(modbusDevice->device()))
+    {
+        QString reason;
+        if (modbusDevice->state() == QModbusDevice::ConnectedState)
+            reason = tr("连接中断");
+        else if (port->error() == QSerialPort::DeviceNotFoundError)
+            reason = tr("设备不存在");
+        else if (port->error() == QSerialPort::PermissionError || port->error() == QSerialPort::OpenError)
+            reason = tr("打开失败，可能权限不足或端口被占用");
+        else
+            reason = tr("打开失败");
+        message = tr("串口 %1 %2（%3）").arg(modbusDevice->connectionParameter(
+                    QModbusDevice::SerialPortNameParameter).toString(), reason, message);
+    }
+    emit modbusErrorOccurred(message);
     closeSession(true);
 }
 
@@ -218,5 +243,14 @@ void MyController::onModbusStateChanged(QModbusDevice::State state)
     else if (state == QModbusDevice::ConnectingState)
         emit modbusStateChanged(Connecting);
     else
+    {
+        // Qt 可能先通知断开，再发出 Modbus 错误。主动关闭已由 closing 隔离。
+        if (auto *socket = qobject_cast<QTcpSocket *>(modbusDevice->device()))
+        {
+            const QString detail = socket->error() == QAbstractSocket::UnknownSocketError
+                    ? tr("连接已断开") : socket->errorString();
+            emit modbusErrorOccurred(tr("TCP 连接失败或中断（%1）").arg(detail));
+        }
         closeSession(true);
+    }
 }

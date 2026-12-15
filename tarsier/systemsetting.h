@@ -2,6 +2,7 @@
 #define SYSTEMSETTING_H
 
 #include <QDialog>
+#include <QMap>
 
 namespace Ui {
 class SystemSetting;
@@ -16,6 +17,10 @@ public:
     ~SystemSetting();
     bool applySelection() const;
     static bool interfaceAvailable(const QString &name);
+
+#ifdef TARSIER_TEST_PORTS
+    static QMap<QString, QString> testPorts;
+#endif
 
 protected:
     void showEvent(QShowEvent *event) override;

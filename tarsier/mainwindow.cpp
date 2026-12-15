@@ -268,7 +268,7 @@ MainWindow::MainWindow(QWidget *parent)
     expo_param_setting = new ExpoParamSettingDialog(this, &expo_param_validator);
 
     lowBatteryWarning=new LowBatteryWarning(this);
-    // PZM 构造和“无”模式初始化都会修改本机网络，恢复原接口前不得执行。
+    // 存在未完成记录时，先核对原下位机，再允许初始化探测器。
     if (m_curr_fpd_model && !QFile::exists(pendingPath) && !update_fpd_handler_on_new_model(m_curr_fpd_model))
         m_curr_fpd_model = nullptr;
 
@@ -471,7 +471,18 @@ void MainWindow::InitActions(){
             this, &MainWindow::on_exposureUserInputDone);
 
 
-    connect(controller,&MyController::modbusErrorOccurred,this,&MainWindow::onErrorOccurred);
+    connect(controller, &MyController::modbusErrorOccurred, this, [this](const QString &message) {
+        if (controllerError.isEmpty())
+        {
+            const auto &cfg = SettingCfg::getInstance().getSystemSettingCfg();
+            const auto port = cfg.hvCtrlIntfName;
+            if (port == gs_hvCtrlIntfName_NIC)
+                controllerError = tr("TCP %1:%2 %3").arg(cfg.mb_tcp_ip_addr).arg(cfg.mb_tcp_port).arg(message);
+            else
+                controllerError = message.contains(port) ? message : tr("串口 %1：%2").arg(port, message);
+        }
+        onErrorOccurred(controllerError);
+    });
     connect(controller,&MyController::readDataFinished,this,&MainWindow::onReadControllerDataFinished);
     connect(controller,&MyController::writeDataFinished,this,&MainWindow::onWriteControllerDataFinished);
     connect(controller,&MyController::modbusStateChanged,this,&MainWindow::onControllerConnectStateChanged);
@@ -755,7 +766,7 @@ void MainWindow::initialCheckFailed()
     if (controllerConnectState == Disconnected)
         exposureState = ExposureState::Idle;
     refreshDeviceControls();
-    statusBar()->showMessage(tr("首次读取状态失败，未写入参数。请在系统设置中重新选择接口。"));
+    statusBar()->showMessage((controllerError.isEmpty() ? QString() : controllerError + " ") + tr("首次读取状态失败，未写入参数。请在系统设置中重新选择接口。"));
 }
 
 void MainWindow::exposureUncertain(const QString &reason)
@@ -774,7 +785,7 @@ void MainWindow::exposureUncertain(const QString &reason)
         controller->DisconnectionController();
     refreshDeviceControls();
     DIY_LOG(LOG_ERROR, reason);
-    statusBar()->showMessage(reason + (detectorResetRequired ? tr("，请先断开探测器。") : tr("，设备状态未确认。")));
+    statusBar()->showMessage((controllerError.isEmpty() ? QString() : controllerError + " ") + reason + (detectorResetRequired ? tr("，请先断开探测器。") : tr("，设备状态未确认。")));
 }
 
 void MainWindow::verifyControllerIdle()
@@ -786,6 +797,14 @@ void MainWindow::verifyControllerIdle()
         statusBar()->showMessage(tr("未完成记录与当前接口不符，请检查原下位机配置。"));
         return;
     }
+    const auto port = SettingCfg::getInstance().getSystemSettingCfg().hvCtrlIntfName;
+    // 串口名称可复用，历史哈希仅约束接口配置，恢复还需人工核实物理设备。
+    if (port != gs_hvCtrlIntfName_NIC
+            && QMessageBox::question(this, tr("核对原下位机"),
+                tr("串口 %1 可能已换接设备。是否已现场确认连接的是原下位机？").arg(port),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+        return;
+    controllerError.clear();
     exposureState = ExposureState::Verifying;
     exposureDeadline->start();
     refreshDeviceControls();
@@ -1066,6 +1085,11 @@ void MainWindow::onControllerConnectStateChanged(int state)
     }
     if (fpdConnectState == ConnectError)
         return;
+    if (state == Disconnected && !controllerError.isEmpty())
+    {
+        statusBar()->showMessage(controllerError + (parameterSyncFailed ? tr("，参数未确认。") : QString()));
+        return;
+    }
     if (state == Disconnected && parameterSyncFailed)
     {
         statusBar()->showMessage(tr("参数未确认，请在系统设置中重新连接下位机。"));
@@ -1679,6 +1703,7 @@ int MainWindow::ConnectionControllerAndSetting()
         return 1;
     }
     // Connected 后仍须收到本次会话的空闲回复。
+    controllerError.clear();
     return controller->ConnectionController();
 }
 
@@ -2096,6 +2121,8 @@ void MainWindow::refresh_fpd_battery_display(int fpdbatteryVal)
 void MainWindow::refresh_ip_addr()
 {
     const bool matched = pzm_fpd_handler && pzm_fpd_handler->pzm_ip_set_ok();
+    ui->IPaddr->setToolTip(matched ? pzm_fpd_handler->networkCheckSummary().toHtmlEscaped()
+                                  : tr("尚未匹配探测器本机 IPv4 地址。"));
     ui->IPaddr->setText(matched ? "IP:" + m_curr_fpd_model->host_ip : "IP:--");
 }
 

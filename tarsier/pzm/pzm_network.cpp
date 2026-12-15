@@ -10,6 +10,7 @@ bool CPZM_Fpd::pzm_ip_set_ok()
 bool CPZM_Fpd::checkNetwork(ip_intf_type_t media)
 {
     m_fpd_used_if_idx = -1;
+    m_networkCheckSummary.clear();
     const auto fail = [this](const QString &message) {
         emit fpdErrorOccurred(message);
         return false;
@@ -58,6 +59,19 @@ bool CPZM_Fpd::checkNetwork(ip_intf_type_t media)
     if (!match)
         return fail(tr("请先在系统中为 %1 网卡配置静态 IPv4 地址 %2，再重试。").arg(target, ip));
 
+    // 指定名称仅限制候选接口。其他介质、虚拟接口上的同址仍可能影响路由。
+    QStringList duplicates;
+    for (const auto &iface : interfaces)
+        if (iface.index != match->index && iface.flags.testFlag(QNetworkInterface::IsUp)
+                && iface.ipv4.contains(ip))
+            duplicates.append(iface.name);
+
     m_fpd_used_if_idx = match->index;
+    m_networkCheckSummary = tr("连接前校验通过：%1（%2，索引 %3），本机 IPv4 %4。")
+            .arg(match->name, medium).arg(match->index).arg(ip);
+    if (!duplicates.isEmpty())
+        m_networkCheckSummary += tr("\n其他已启用接口也配置了该地址：%1。请核对路由。")
+                .arg(duplicates.join("、"));
+    m_networkCheckSummary += tr("\nSDK 实际通信接口需单独核实。");
     return true;
 }
