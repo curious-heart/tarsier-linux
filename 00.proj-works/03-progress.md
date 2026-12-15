@@ -1,8 +1,8 @@
 # 工作进度与交接
 
-**当前阶段**　阶段 2 至 2.3.2 已在 `master` 提交，工程提交为 `d96dac7`，移植前基线为 `80985d6`。Qt 5.15.2 四套离线测试合计 86 项通过，主窗口 UBSan 复测 63 项通过。主工程仍有 4 个目标编译失败，未链接。
+**当前阶段**　阶段 2 已提交并推送。用户在 `fd52800` 手动完成 Linux 编译适配并从 Qt Creator 启动，见文末“手动修改编译”。阶段 3.1 已完成独立构建和离线验证。SDK 只验证了加载、解析与卸载，尚未初始化或连接设备。
 
-**下一步**　进入[阶段 3](02-porting-plan.md)，先处理 P01、P02 和 SDK 生命周期，再核对 4.4.1 回调声明、帧归属、动态库路径和三个缺失的模板函数。
+**下一步**　按[阶段 3.2](02-porting-plan.md#阶段-3-建议拆分)处理回调和生命周期。保留 Qt Creator 运行目录，SDK 自动部署留到阶段 3.3。
 
 ## 进度
 
@@ -15,8 +15,9 @@
 - [x] 2.3.1　重启恢复、迟到图像隔离、异步回复保护和主窗口与正式控制器组合回归
 - [x] 2.3.2　原图保存失败保护、首次读取失败恢复、延迟网络配置及清空预览修复
 - [ ] 3　适配 PZM SDK 4.4.1
-- [ ] 4　解决 Linux 编译与链接问题
-- [ ] 5　无硬件启动和配置验证
+- [x] 3.1　SDK 接口与动态加载、独立构建和离线回归
+- [ ] 4　已独立干净构建，待平台功能核对
+- [ ] 5　手动复制 data 后已启动，待隔离验证运行目录与配置读写
 - [ ] 6　串口、网络和系统功能适配
 - [ ] 7　图像与两款 PZM 探测器验证
 - [ ] 8　清理旧依赖、部署与回归
@@ -181,7 +182,34 @@
 - `d96dac7` 汇总阶段 2 至 2.3.2 的源码、默认配置、构建清单、忽略规则及四套离线测试，共 34 个文件。维护说明、工作文档和本次交接记录另作一次提交，同步到 `origin/master`。保留小写 `agents.md` 指向 `AGENTS.md` 的符号链接。
 - 收尾时核对了暂存清单、`git diff --cached --check`、五个测试目录的 `make -q` 和最新测试日志。沿用 2.3.2 的验证结果，未再次执行完整测试或实机验证。主工程仍受旧 SDK 声明和 Windows 头文件阻塞，未验证项见上节。
 
-后续记录按日期追加，注明阶段、改动文件或提交、验证命令与结果、遗留问题。同步更新页首的当前阶段和下一步。
-
 ### 2026-12-15 手动修改编译
 - `fd52800` 是手动修改代码后commit的结果。这个commit上，删除了Windows下的头文件包含，删除了自动挂起或关机的定时器及对应的定时器超时处理slot，根据linux下SDK头文件更新了pzm_fpd.h和pzm_fpd.cpp下的函数原型中的类型。目前整个project已经可以从QtCreator中build成功并运行起来（我手动将tarsier下的data文件夹拷贝到了tarsier/build/Desktop_Qt_5_15_2_GCC_64bit-Debug下面）。
+
+### 2026-12-15　阶段 3.1 接续检查
+
+已核对 `fd52800` 的差异、Qt Creator 生成的 Makefile 和 x86_64 可执行文件。下面是静态核对和编译期检查结果。本次检查未运行主程序、加载 SDK 或连接设备。
+
+1. **路径**　`tarsier.pro` 已使用 4.4.1 的 `NetCom.h`，`pzm_fpd.h/.cpp` 已把回调参数改为 `INT16`。但 `fpdmodels.cpp` 中库和配置路径仍指向 4.1.16。目标库是 `tarsier/pzm/sdk_4.4.1/ComApi/x64/libComApi.so.1`，配置目录包含 `PCConfig.ini`。Qt Creator 构建目录中未见 `pzm/`。
+2. **导出符号**　用 `nm -D --defined-only` 对照 `resolve_lib_functions()` 的 33 个符号，4.4.1 缺少 `COM_DownloadOffsetTpl`、`COM_DownloadGainTpl`、`COM_DownloadDefectTpl`。现有代码将它们全部视为必需。实际模板路径使用的 `COM_DownLoadFPZMTpl` 和 `COM_SetAllTpl` 均有导出。先核对调用关系，再调整必需清单，保留缺失必需符号时的明确报错。
+3. **类型**　用主工程参数和临时 `std::is_same` 断言执行 `-fsyntax-only`，其余 30 个函数中有 6 个指针类型与 4.4.1 声明不一致，见下表。建议从厂商头文件用 `decltype(&COM_...)` 推导类型，保留动态加载方式。
+4. **离线测试**　用阶段 2.3.2 的编译参数对当前主窗口做语法检查，`mainwindow` 和 `mainwindowcontroller` 均报找不到 `NetCom.h`。需同步 `tests/mainwindow/offline.pri` 的 SDK 包含路径，复核 `compat.h` 和 `powrprof.h` 的用途。重新运行 qmake 并构建，不能用旧二进制代表新源码。
+
+| 函数 | 现有封装 | 4.4.1 头文件 |
+| --- | --- | --- |
+| `COM_GetFPsnEx` | 首参 `CHAR` | 首参 `INT8` |
+| `COM_GetFPCurStatusEx` | 参数 `CHAR*` | 参数 `INT8` |
+| `COM_GetFPStatusEx` | 第二参数 `CHAR*` | 第二参数 `INT8` |
+| `COM_LogPathSet`、`COM_ImgPathSet` | 返回 `CHAR` | 返回 `BOOL` |
+| `COM_DownLoadFPZMTpl` | 首参 `CHAR` | 首参 `UCHAR` |
+
+**后续风险**　P01 断线误报上线、P02 状态数组越界和 SDK 生命周期仍需阶段 3.2 处理。阶段 6 核对新增的 `nmcli` 路径，尤其是修改多个接口、忽略失败返回值、同步等待及原配置恢复。删除空闲关机定时器后，低电量和退出关机路径仍在。离线测试继续隔离这些系统操作。
+
+后续记录按日期追加，注明阶段、改动文件或提交、验证命令与结果、遗留问题。同步更新页首的当前阶段和下一步。
+
+### 2026-12-15　阶段 3.1 接口与动态加载
+
+- 两款 PZM 型号共用工作目录下的 `pzm/sdk_4.4.1/ComApi/x64/libComApi.so.1` 和含 `PCConfig.ini` 的 `pzm/sdk_4.4.1/`。加载前将库路径转为绝对路径。保留 `CPZM_Fpd` 对外接口。
+- `pzm/pzm_api.h` 用 `decltype` 从新版头文件推导指针。原 33 项中，上节列出的三个缺失接口和另外七个未调用接口不再要求解析。其余 23 项全部必需，包括 `COM_DownLoadFPZMTpl` 和 `COM_SetAllTpl`。解析失败记录符号、库路径和加载器错误，全部成功才更新函数表。
+- `offline.pri` 改用新版头文件，移除测试用 `compat.h` 和 `powrprof.h`，保留模拟设备和 system 拦截。新增 `tests/pzmapi` 复用正式型号配置及解析器，两款型号分别检查配置路径、加载、解析和 QLibrary 卸载，使用 libm 验证缺少必需符号时的错误信息。
+- 按[环境文档](01-environment.md)用 Qt 5.15.2 全新目录外构建，主工程生成 x86_64 ELF，无 ComApi 直接链接依赖。fpdsettings 9、mainwindow 63、mycontroller 8、mainwindowcontroller 6、pzmapi 5 项通过（含初始化和清理），共 91 项，零失败或跳过。两个控制器套件首次因沙箱限制无法监听 localhost，授权后在沙箱外重跑通过。`git diff --check` 通过。
+- 未运行正式主程序，未调用 SDK 函数、修改网卡、操作电源或连接设备。配置实际读取、模板安装及通信仍待验证。阶段 3.2 处理 P01、P02 和生命周期，阶段 3.3 再部署运行文件。未修改厂商文件或删除旧 SDK。

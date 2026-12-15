@@ -59,6 +59,7 @@ HEADERS += \
     maskwidget.h \
     mycontroller.h \
     pzm/pzm_fpd.h \
+    pzm/pzm_api.h \
     pzm/sdk_4.4.1/ComApi/NetCom.h \
     settingcfg.h \
     systemsetting.h \

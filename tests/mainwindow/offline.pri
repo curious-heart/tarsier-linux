@@ -2,8 +2,7 @@ QT += widgets testlib serialport serialbus network xml websockets
 CONFIG += testcase c++11
 app = $$PWD/../../tarsier
 INCLUDEPATH += $$PWD $$app
-# 仅编译旧 SDK 的类型声明，不链接 SDK、真实设备或平台实现。
-QMAKE_CXXFLAGS += -include $$PWD/compat.h
+INCLUDEPATH += $$app/pzm/sdk_4.4.1/ComApi
 DEFINES += TARSIER_OFFLINE_TEST
 QMAKE_LFLAGS += -Wl,--wrap=system
 

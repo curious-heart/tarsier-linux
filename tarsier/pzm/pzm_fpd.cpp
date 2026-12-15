@@ -57,7 +57,7 @@ bool CPZM_Fpd::load_library()
         return false;
     }
 
-    m_api_lib->setFileName(m_model_info->api_lib_pfn);
+    m_api_lib->setFileName(QDir::current().absoluteFilePath(m_model_info->api_lib_pfn));
     if(!m_api_lib->load())
     {
         err_str = QString("PZM: Load library %1 error: %2.").arg(m_model_info->api_lib_pfn, m_api_lib->errorString());
@@ -79,7 +79,7 @@ bool CPZM_Fpd::unload_library()
         }
         else
         {
-            DIY_LOG(LOG_ERROR, QString("PZM: Unload library %ls failed.").arg(m_model_info->api_lib_pfn));
+            DIY_LOG(LOG_ERROR, QString("PZM: Unload library %1 failed: %2").arg(m_model_info->api_lib_pfn, m_api_lib->errorString()));
             ret = false;
         }
     }
@@ -99,7 +99,7 @@ CPZM_Fpd::~CPZM_Fpd()
         {
             TComFpList fpl;
             fpl.ncount = 0;
-            m_hptr_COM_List(&fpl);
+            m_api.fn_COM_List(&fpl);
             DIY_LOG(LOG_INFO, QString("PZM: the following fpd is connected, now disconnect from it/them:"));
             QString info_str = "";
             for(int idx = 0; idx < fpl.ncount; idx++)
@@ -136,60 +136,20 @@ bool CPZM_Fpd::pzm_ip_set_ok()
     return m_ip_set_ok;
 }
 
-#define RESOLVE_LIBRARY_AND_CHECK(ptr, fn_type, fn_name)\
-{\
-    (ptr) = (fn_type)(m_api_lib->resolve((fn_name)));\
-    if(nullptr == (ptr))\
-    {\
-        DIY_LOG(LOG_ERROR, QString("PZM: Resolve api functin error: %1").arg((fn_name)));\
-        return false;\
-    }\
-}
 bool CPZM_Fpd::resolve_lib_functions()
 {
-    RESOLVE_LIBRARY_AND_CHECK(m_hptr_COM_Init, Fnt_COM_Init, m_hstr_COM_Init);
-    RESOLVE_LIBRARY_AND_CHECK(m_hptr_COM_Uninit, Fnt_COM_Uninit, m_hstr_COM_Uninit);
-    RESOLVE_LIBRARY_AND_CHECK(m_hptr_COM_SetCfgFilePath, Fnt_COM_SetCfgFilePath, m_hstr_COM_SetCfgFilePath);
-    RESOLVE_LIBRARY_AND_CHECK(m_hptr_COM_List, Fnt_COM_List, m_hstr_COM_List);
-    RESOLVE_LIBRARY_AND_CHECK(m_hptr_COM_Open, Fnt_COM_Open, m_hstr_COM_Open);
-    RESOLVE_LIBRARY_AND_CHECK(m_hptr_COM_Close, Fnt_COM_Close, m_hstr_COM_Close);
-    RESOLVE_LIBRARY_AND_CHECK(m_hptr_COM_StartNet, Fnt_COM_StartNet, m_hstr_COM_StartNet);
-    RESOLVE_LIBRARY_AND_CHECK(m_hptr_COM_StopNet, Fnt_COM_StopNet, m_hstr_COM_StopNet);
-    RESOLVE_LIBRARY_AND_CHECK(m_hptr_COM_RegisterEvCallBack, Fnt_COM_RegisterEvCallBack, m_hstr_COM_RegisterEvCallBack);
-    RESOLVE_LIBRARY_AND_CHECK(m_hptr_COM_SetCalibMode, Fnt_COM_SetCalibMode, m_hstr_COM_SetCalibMode);
-    RESOLVE_LIBRARY_AND_CHECK(m_hptr_COM_GetCalibMode, Fnt_COM_GetCalibMode, m_hstr_COM_GetCalibMode);
-    RESOLVE_LIBRARY_AND_CHECK(m_hptr_COM_GetFPsn, Fnt_COM_GetFPsn, m_hstr_COM_GetFPsn);
-    RESOLVE_LIBRARY_AND_CHECK(m_hptr_COM_GetFPsnEx, Fnt_COM_GetFPsnEx, m_hstr_COM_GetFPsnEx);
-    RESOLVE_LIBRARY_AND_CHECK(m_hptr_COM_GetFPCurStatus, Fnt_COM_GetFPCurStatus, m_hstr_COM_GetFPCurStatus);
-    RESOLVE_LIBRARY_AND_CHECK(m_hptr_COM_GetFPCurStatusEx, Fnt_COM_GetFPCurStatusEx, m_hstr_COM_GetFPCurStatusEx);
-    RESOLVE_LIBRARY_AND_CHECK(m_hptr_COM_GetImageMode, Fnt_COM_GetImageMode, m_hstr_COM_GetImageMode);
-    RESOLVE_LIBRARY_AND_CHECK(m_hptr_COM_GetImage, Fnt_COM_GetImage, m_hstr_COM_GetImage);
-    RESOLVE_LIBRARY_AND_CHECK(m_hptr_COM_AedAcq, Fnt_COM_AedAcq, m_hstr_COM_AedAcq);
-    RESOLVE_LIBRARY_AND_CHECK(m_hptr_COM_AedTrigger, Fnt_COM_AedTrigger, m_hstr_COM_AedTrigger);
-    RESOLVE_LIBRARY_AND_CHECK(m_hptr_COM_Stop, Fnt_COM_Stop, m_hstr_COM_Stop);
-    RESOLVE_LIBRARY_AND_CHECK(m_hptr_COM_ExposeReq, Fnt_COM_ExposeReq, m_hstr_COM_ExposeReq);
-    RESOLVE_LIBRARY_AND_CHECK(m_hptr_COM_LogPathSet, Fnt_COM_LogPathSet, m_hstr_COM_LogPathSet);
-    RESOLVE_LIBRARY_AND_CHECK(m_hptr_COM_TplPathSet, Fnt_COM_TplPathSet, m_hstr_COM_TplPathSet);
-    RESOLVE_LIBRARY_AND_CHECK(m_hptr_COM_ImgPathSet, Fnt_COM_ImgPathSet, m_hstr_COM_ImgPathSet);
-    RESOLVE_LIBRARY_AND_CHECK(m_hptr_COM_GetFPStatus, Fnt_COM_GetFPStatus, m_hstr_COM_GetFPStatus);
-    RESOLVE_LIBRARY_AND_CHECK(m_hptr_COM_GetFPStatusEx, Fnt_COM_GetFPStatusEx, m_hstr_COM_GetFPStatusEx);
-    RESOLVE_LIBRARY_AND_CHECK(m_hptr_COM_GetFPStatusP, Fnt_COM_GetFPStatusP, m_hstr_COM_GetFPStatusP);
+    QString error;
+    if (m_api.resolve(*m_api_lib, error))
+        return true;
 
-    RESOLVE_LIBRARY_AND_CHECK(m_hptr_COM_DownloadOffsetTpl, Fnt_COM_DownloadOffsetTpl, m_hstr_COM_DownloadOffsetTpl);
-    RESOLVE_LIBRARY_AND_CHECK(m_hptr_COM_DownloadGainTpl, Fnt_COM_DownloadGainTpl, m_hstr_COM_DownloadGainTpl);
-    RESOLVE_LIBRARY_AND_CHECK(m_hptr_COM_DownloadAedTOffsetTpl, Fnt_COM_DownloadAedTOffsetTpl, m_hstr_COM_DownloadAedTOffsetTpl);
-    RESOLVE_LIBRARY_AND_CHECK(m_hptr_COM_DownloadDefectTpl, Fnt_COM_DownloadDefectTpl, m_hstr_COM_DownloadDefectTpl);
-    RESOLVE_LIBRARY_AND_CHECK(m_hptr_COM_DownLoadFPZMTpl, Fnt_COM_DownLoadFPZMTpl, m_hstr_COM_DownLoadFPZMTpl);
-    RESOLVE_LIBRARY_AND_CHECK(m_hptr_COM_SetAllTpl, Fnt_COM_SetAllTpl, m_hstr_COM_SetAllTpl);
-
-    return true;
+    DIY_LOG(LOG_ERROR, error);
+    return false;
 }
-#undef RESOLVE_LIBRARY_AND_CHECK
 
 #define REGISTER_EVT_CALL_BACK(evt, cb, cb_str)\
 {\
     BOOL ret;\
-    ret = m_hptr_COM_RegisterEvCallBack((evt), (cb));\
+    ret = m_api.fn_COM_RegisterEvCallBack((evt), (cb));\
     if(!ret)\
     {\
         DIY_LOG(LOG_ERROR, QString("PZM: Register callback function error: %1").arg((cb_str)));\
@@ -245,7 +205,7 @@ BOOL CPZM_Fpd::FuncLinkCallBack(INT16 nEvent)
     if(sg_curr_pzm_fpd_obj)
     {
         CHAR sn_buf[PZM_SN_LEN + 1];
-        sg_curr_pzm_fpd_obj->m_hptr_COM_GetFPsn(sn_buf);
+        sg_curr_pzm_fpd_obj->m_api.fn_COM_GetFPsn(sn_buf);
         sn_buf[PZM_SN_LEN] = '\0';
         sg_curr_pzm_fpd_obj->m_cur_fpd_sn = QString(sn_buf);
 
@@ -265,7 +225,7 @@ BOOL CPZM_Fpd::FuncLinkexCallBack(INT16 npara)
     if(sg_curr_pzm_fpd_obj)
     {
         CHAR sn_buf[PZM_SN_LEN + 1];
-        sg_curr_pzm_fpd_obj->m_hptr_COM_GetFPsnEx(npara, sn_buf);
+        sg_curr_pzm_fpd_obj->m_api.fn_COM_GetFPsnEx(npara, sn_buf);
         sn_buf[PZM_SN_LEN] = '\0';
         DIY_LOG(LOG_INFO, QString("PZM: connected sn: %1: %2").arg((int)npara).arg(sn_buf));
         emit sg_curr_pzm_fpd_obj->pzm_fpd_comm_sig(EVENT_LINKUPEX, npara, QString(sn_buf));
@@ -281,7 +241,7 @@ BOOL CPZM_Fpd::FuncBreakCallBack(INT16 npara)
     if(sg_curr_pzm_fpd_obj)
     {
         CHAR sn_buf[PZM_SN_LEN + 1];
-        sg_curr_pzm_fpd_obj->m_hptr_COM_GetFPsnEx(npara, sn_buf);
+        sg_curr_pzm_fpd_obj->m_api.fn_COM_GetFPsnEx(npara, sn_buf);
         sn_buf[PZM_SN_LEN] = '\0';
         DIY_LOG(LOG_INFO, QString("PZM: broken sn: %1: %2").arg(npara).arg(sn_buf));
         emit sg_curr_pzm_fpd_obj->pzm_fpd_comm_sig(EVENT_LINKUP, npara, QString(sn_buf));
@@ -298,7 +258,7 @@ BOOL CPZM_Fpd::FuncBreakexCallBack(INT16 npara)
     if(sg_curr_pzm_fpd_obj)
     {
         CHAR sn_buf[PZM_SN_LEN + 1];
-        sg_curr_pzm_fpd_obj->m_hptr_COM_GetFPsnEx(npara, sn_buf);
+        sg_curr_pzm_fpd_obj->m_api.fn_COM_GetFPsnEx(npara, sn_buf);
         sn_buf[PZM_SN_LEN] = '\0';
         DIY_LOG(LOG_INFO, QString("PZM: broken sn: %1: %2").arg(npara).arg(sn_buf));
         emit sg_curr_pzm_fpd_obj->pzm_fpd_comm_sig(EVENT_LINKUPEX, npara, QString(sn_buf));
@@ -348,13 +308,13 @@ BOOL CPZM_Fpd::FuncHeartBeatCallBack(INT16 nEvent)
         CHAR fp_curr_status;
         BOOL api_ret;
         memset(&sg_tFPStat, 0, sizeof(sg_tFPStat));
-        api_ret = sg_curr_pzm_fpd_obj->m_hptr_COM_GetFPStatus(&sg_tFPStat);
+        api_ret = sg_curr_pzm_fpd_obj->m_api.fn_COM_GetFPStatus(&sg_tFPStat);
         if(!api_ret)
         {
             DIY_LOG(LOG_ERROR, "PZM: Get FPStatus error.");
         }
 
-        fp_curr_status = sg_curr_pzm_fpd_obj->m_hptr_COM_GetFPCurStatus();
+        fp_curr_status = sg_curr_pzm_fpd_obj->m_api.fn_COM_GetFPCurStatus();
         DIY_LOG(LOG_INFO, QString("PZM: heart break, current status: %1:%2")
                 .arg((int)fp_curr_status).arg(sg_PZM_status_str_map[(int)fp_curr_status]));
 
@@ -395,7 +355,7 @@ BOOL CPZM_Fpd::FuncImageCallBack(INT16 nEvent)
     {
         BOOL api_ret;
         TImageMode tImageMode;
-        api_ret = sg_curr_pzm_fpd_obj->m_hptr_COM_GetImageMode(&tImageMode);
+        api_ret = sg_curr_pzm_fpd_obj->m_api.fn_COM_GetImageMode(&tImageMode);
         if(!api_ret)
         {
             DIY_LOG(LOG_ERROR, "PZM: get Image mode error");
@@ -416,7 +376,7 @@ BOOL CPZM_Fpd::FuncImageCallBack(INT16 nEvent)
             DIY_LOG(LOG_ERROR, "PZM: allocate memory for image fail!");
             return FALSE;
         }
-        api_ret = sg_curr_pzm_fpd_obj->m_hptr_COM_GetImage(img_buf);
+        api_ret = sg_curr_pzm_fpd_obj->m_api.fn_COM_GetImage(img_buf);
         if(!api_ret)
         {
             DIY_LOG(LOG_ERROR, "PZM GetImage error.");
@@ -424,7 +384,7 @@ BOOL CPZM_Fpd::FuncImageCallBack(INT16 nEvent)
             return FALSE;
         }
         DIY_LOG(LOG_INFO, "PZM: Get Image sucess.");
-        sg_curr_pzm_fpd_obj->m_hptr_COM_Stop();
+        sg_curr_pzm_fpd_obj->m_api.fn_COM_Stop();
 
         /*
          * NOTE: img_buf is to be delete by the slot.
@@ -463,13 +423,13 @@ bool CPZM_Fpd::set_cali_mode()
 {
     static const CHAR def_cali_mode = (CHAR)(IMG_CALIB_OFFSET | IMG_CALIB_GAIN | IMG_CALIB_DEFECT);
     BOOL api_ret;
-    CHAR cur_cali_mode = m_hptr_COM_GetCalibMode();
+    CHAR cur_cali_mode = m_api.fn_COM_GetCalibMode();
     if(def_cali_mode == cur_cali_mode)
     {
         DIY_LOG(LOG_INFO, QString("Curr cali mode is already %1").arg((int)cur_cali_mode));
         return true;
     }
-    api_ret = m_hptr_COM_SetCalibMode(def_cali_mode);
+    api_ret = m_api.fn_COM_SetCalibMode(def_cali_mode);
     if(!api_ret)
     {
         DIY_LOG(LOG_WARN, QString("PZM: SetCaliMode to %1 error!").arg((int)def_cali_mode));
@@ -516,7 +476,7 @@ void CPZM_Fpd::check_and_set_tpl()
     {
         DIY_LOG(LOG_INFO, "PZM: fpl file ready, now set it.");
         m_tpl_file_ready = true;
-        api_ret = m_hptr_COM_SetAllTpl();
+        api_ret = m_api.fn_COM_SetAllTpl();
         if(api_ret)
         {
             DIY_LOG(LOG_INFO, "PZM: COM_SetAllTpl ok.");
@@ -552,7 +512,7 @@ bool CPZM_Fpd::install_tpl()
             DIY_LOG(LOG_INFO, QString("PZM: fpl file does not exist,"
                                       " now begin to download tpl to: %1").arg(ba.data()));
 
-            api_ret = m_hptr_COM_DownLoadFPZMTpl(FP_TPL_1x1, ba.data());
+            api_ret = m_api.fn_COM_DownLoadFPZMTpl(FP_TPL_1x1, ba.data());
             if(api_ret)
             {
                 DIY_LOG(LOG_INFO, "PZM: COM_DownLoadFPZMTpl ok.");
@@ -633,7 +593,7 @@ bool CPZM_Fpd::connect_to_fpd(fpd_model_info_t* model, ip_intf_type_t intf)
     QString file_abs_pth = curr_app_abs_pth + "/" + m_model_info->cfg_file_pth;
     QByteArray ba = file_abs_pth.toUtf8();
     char * pth = ba.data();
-    api_ret = m_hptr_COM_SetCfgFilePath(pth);
+    api_ret = m_api.fn_COM_SetCfgFilePath(pth);
     if(!api_ret)
     {
         DIY_LOG(LOG_ERROR,
@@ -647,7 +607,7 @@ bool CPZM_Fpd::connect_to_fpd(fpd_model_info_t* model, ip_intf_type_t intf)
     file_abs_pth = curr_app_abs_pth + "/" + m_model_info->log_file_pth;
     ba = file_abs_pth.toUtf8();
     pth = ba.data();
-    api_ret = m_hptr_COM_LogPathSet(pth);
+    api_ret = m_api.fn_COM_LogPathSet(pth);
     if(!api_ret)
     {
         DIY_LOG(LOG_WARN, QString("PZM: Set log file path error: %1").arg(m_model_info->log_file_pth));
@@ -657,7 +617,7 @@ bool CPZM_Fpd::connect_to_fpd(fpd_model_info_t* model, ip_intf_type_t intf)
     file_abs_pth = curr_app_abs_pth + "/" + m_model_info->tpl_file_pth;
     ba = file_abs_pth.toUtf8();
     pth = ba.data();
-    api_ret = m_hptr_COM_TplPathSet(pth);
+    api_ret = m_api.fn_COM_TplPathSet(pth);
     if(!api_ret)
     {
         DIY_LOG(LOG_WARN, QString("PZM: Set tpl file path error: %1").arg(m_model_info->tpl_file_pth));
@@ -671,21 +631,21 @@ bool CPZM_Fpd::connect_to_fpd(fpd_model_info_t* model, ip_intf_type_t intf)
     file_abs_pth = curr_app_abs_pth + "/" + m_model_info->img_file_pth;
     ba = file_abs_pth.toUtf8();
     pth = ba.data();
-    api_ret = m_hptr_COM_ImgPathSet(pth);
+    api_ret = m_api.fn_COM_ImgPathSet(pth);
     if(!api_ret)
     {
         DIY_LOG(LOG_WARN, QString("PZM: Set image file path error: %1").arg(m_model_info->img_file_pth));
     }
     DIY_LOG(LOG_INFO, QString("PZM: Set image file path: %1").arg(m_model_info->img_file_pth));
 
-    api_ret = m_hptr_COM_Init();
+    api_ret = m_api.fn_COM_Init();
     if(!api_ret)
     {
         DIY_LOG(LOG_ERROR, "PZM: COM_Init fails.");
         unload_library();
         return false;
     }
-    api_ret = m_hptr_COM_Open(nullptr);
+    api_ret = m_api.fn_COM_Open(nullptr);
     if(!api_ret)
     {
         DIY_LOG(LOG_ERROR, "PZM: COM_Open error!");
@@ -711,7 +671,7 @@ bool CPZM_Fpd::disconnect_from_fpd(fpd_model_info_t* /*model*/)
 {
     BOOL api_ret;
     bool ret = true;
-    api_ret = m_hptr_COM_Close();
+    api_ret = m_api.fn_COM_Close();
     if(!api_ret)
     {
         DIY_LOG(LOG_ERROR, "PZM: Close failes");
@@ -725,7 +685,7 @@ bool CPZM_Fpd::disconnect_from_fpd(fpd_model_info_t* /*model*/)
 
     m_com_opened = false;
 
-    api_ret = m_hptr_COM_Uninit();
+    api_ret = m_api.fn_COM_Uninit();
     if(!api_ret)
     {
         DIY_LOG(LOG_ERROR, "PZM: Uninit failes");
@@ -749,14 +709,14 @@ bool CPZM_Fpd::start_aed_acquiring()
     CHAR fp_curr_status;
     BOOL api_ret;
 
-    fp_curr_status = m_hptr_COM_GetFPCurStatus();
+    fp_curr_status = m_api.fn_COM_GetFPCurStatus();
     bool ret = true;
     switch(fp_curr_status)
     {
         case STATUS_IDLE:
         {
             DIY_LOG(LOG_INFO, "PZM: fpd is idle, now start aed acquiring.");
-            api_ret = m_hptr_COM_AedAcq();
+            api_ret = m_api.fn_COM_AedAcq();
             if(!api_ret)
             {
                 DIY_LOG(LOG_ERROR, "PZM: COM_AedAcq error!");
@@ -787,8 +747,8 @@ bool CPZM_Fpd::pzm_get_fpd_batt(int *bat_remain, int* bat_full)
 
     TFPStatex fp_statex;
     //TFPStat fp_status;
-    if(!m_hptr_COM_GetFPStatusP(&fp_statex))
-    //if(!m_hptr_COM_GetFPStatus(&fp_status))
+    if(!m_api.fn_COM_GetFPStatusP(&fp_statex))
+    //if(!m_api.fn_COM_GetFPStatus(&fp_status))
     {
         DIY_LOG(LOG_ERROR, "PZM: get battery level fails.");
         return false;

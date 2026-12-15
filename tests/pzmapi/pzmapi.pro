@@ -1,0 +1,10 @@
+QT -= gui
+QT += testlib
+CONFIG += testcase console c++11
+TARGET = tst_pzmapi
+app = $$PWD/../../tarsier
+INCLUDEPATH += $$app $$app/pzm/sdk_4.4.1/ComApi
+SOURCES += tst_pzmapi.cpp $$app/fpdmodels.cpp
+HEADERS += $$app/pzm/pzm_api.h
+SOURCES += $$app/logger.cpp $$app/version_def.cpp
+HEADERS += $$app/logger.h

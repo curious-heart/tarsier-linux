@@ -18,6 +18,12 @@
 
 本机还装有 Qt 6.5.3。当前终端的 `PATH` 中没有 `qmake`。直接指定 Qt 5 工具路径即可，无须修改全局配置。源码树内已有 Qt Creator 生成的 `tarsier/build/`，命令行构建另用仓库根目录下的 `build/`。
 
+## 手动构建后的运行环境
+
+用户在 `fd52800` 上通过 Qt Creator 构建并启动了 `tarsier/build/Desktop_Qt_5_15_2_GCC_64bit-Debug/tarsier`，已手动复制 `data/`。保留此目录和其中的运行配置。阶段 3.1 的独立构建及测试命令见文末。
+
+独立加载测试可从仓库根目录定位 `tarsier/pzm/sdk_4.4.1/ComApi/x64/libComApi.so.1`。当前 Qt Creator 运行目录没有 SDK 副本。主程序可能通过 `nmcli` 改动活动网络连接，低电量及退出路径也可能调用关机命令。仅复制配置或选择“无”都无法隔离这些操作。
+
 ## 远端同步
 
 2026-12-15 首次推送前，`git ls-remote --heads origin` 确认远端可读，未发现分支。阶段 2 工程提交为 `d96dac7`，交接文档单独提交。首次同步使用 `git push -u origin master` 建立跟踪关系。同步后用 `git ls-remote --heads origin master` 与 `git rev-parse HEAD` 对照，确认两端提交一致。
@@ -146,6 +152,31 @@ file tarsier/pzm/sdk_4.4.1/ComApi/x64/libComApi.so.1
     cd "$root/build/$name-stage2.3.2"
     "$qt" "$root/tests/$suite/$suite.pro" -spec linux-g++ CONFIG+=debug "${flags[@]}"
     make -j3
+    QT_QPA_PLATFORM=offscreen timeout 60 "./tst_$suite" >test.log 2>&1
+    grep 'Totals:' test.log
+  done
+)
+```
+
+## 阶段 3.1 独立构建与离线验证
+
+从仓库根目录执行。首次使用全新的 `build/stage3.1/`。复验干净构建时另选空目录。两个控制器套件需要允许监听 localhost。独立加载测试从源码目录读取 SDK，主程序仍按工作目录查找 `pzm/sdk_4.4.1/`。
+
+```bash
+(
+  set -e
+  root="$PWD"
+  out="$root/build/stage3.1"
+  qmake="$HOME/Qt/5.15.2/gcc_64/bin/qmake"
+  test "$("$qmake" -query QT_VERSION)" = 5.15.2
+  for suite in tarsier fpdsettings mainwindow mycontroller mainwindowcontroller pzmapi; do
+    project="$root/tests/$suite"
+    if test "$suite" = tarsier; then project="$root/tarsier"; fi
+    mkdir -p "$out/$suite"
+    cd "$out/$suite"
+    "$qmake" "$project/$suite.pro" -spec linux-g++ CONFIG+=debug >qmake.log 2>&1
+    make -j6 >make.log 2>&1
+    if test "$suite" = tarsier; then continue; fi
     QT_QPA_PLATFORM=offscreen timeout 60 "./tst_$suite" >test.log 2>&1
     grep 'Totals:' test.log
   done
