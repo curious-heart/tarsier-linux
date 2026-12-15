@@ -182,3 +182,6 @@
 - 收尾时核对了暂存清单、`git diff --cached --check`、五个测试目录的 `make -q` 和最新测试日志。沿用 2.3.2 的验证结果，未再次执行完整测试或实机验证。主工程仍受旧 SDK 声明和 Windows 头文件阻塞，未验证项见上节。
 
 后续记录按日期追加，注明阶段、改动文件或提交、验证命令与结果、遗留问题。同步更新页首的当前阶段和下一步。
+
+### 2026-12-15 手动修改编译
+- `fd52800` 是手动修改代码后commit的结果。这个commit上，删除了Windows下的头文件包含，删除了自动挂起或关机的定时器及对应的定时器超时处理slot，根据linux下SDK头文件更新了pzm_fpd.h和pzm_fpd.cpp下的函数原型中的类型。目前整个project已经可以从QtCreator中build成功并运行起来（我手动将tarsier下的data文件夹拷贝到了tarsier/build/Desktop_Qt_5_15_2_GCC_64bit-Debug下面）。
