@@ -340,3 +340,48 @@ python3 tests/pzmroute/check_route.py "$interface" "$host_ipv4" "$detector_ipv4"
 
 工具仅执行 `ip -4 -j route get`，分别查询默认选源及指定本机源地址的路由，不指定出口、不向目标发送数据。退出码 0 表示两次出口及默认首选源地址符合预期，1 表示不一致或首选源地址未知，2 表示参数或查询错误。主程序不调用此脚本。
 3. SDK 4.4.1 使用运行目录 PCConfig.ini，仓库模板 HostIPAddr 留空。工程调用 COM_Open(nullptr)，NetCom.h 的参数名为 psn，调用链没有传入匹配的网卡索引。不能从模板字段推断 SDK 内部选路。现场需分别核实 4343Z 和 3543Z 的单网卡、双网卡及重连场景，对照应用校验、系统路由、现场可用的 SDK 日志或接口流量证据及上线事件。仅保留脱敏结论，不保存报文或图像。单播路由查询不能证明发现报文、广播或实际 SDK 套接字路径。
+
+## 阶段 6.4 离线通信集成验证
+
+沿用阶段 6.1 完整构建命令，将输出目录改为 `build/stage6.4/full`，另运行阶段 6.3 的 Python 路由模拟测试。仅复测本阶段场景可从仓库根目录执行以下命令，无需回环监听权限。
+
+```bash
+(
+  cd build/stage6.4/full/mainwindowcontroller || exit 1
+  QT_QPA_PLATFORM=offscreen timeout 45 ./tst_mainwindowcontroller serialEthernet serialRecovery
+)
+```
+
+组合测试使用正式 MainWindow、MyController、Qt RTU 和工程网卡校验。串口枚举仅返回自建伪终端，网卡快照与 CPZM_Fpd 的设备调用由测试替身提供。测试保留界面五秒断开冷却时间。探测器先上线场景中串口初始被占用，需先断开探测器才能在系统设置中手动重连串口。测试未经过真实以太网、SDK 或硬件。
+
+## 阶段 5 正式程序隔离启动
+
+沿用阶段 6.1 的完整构建命令，将目录改成 `build/stage5/full`。在仓库根目录以普通用户运行：
+
+```bash
+bash tests/startup/test-startup.sh
+```
+
+脚本依赖本机 Qt 5.15.2、bubblewrap 和创建独立命名空间的权限。仅在隔离环境中运行正式可执行文件的临时副本，不可用时直接失败。临时目录仅复制程序、测试驱动及源码模板 base.xml、settingCfg.ini，不携带真实 SDK。独立网络中仅用 127.0.0.1 模拟下位机连接被拒绝，WebSocket 监听不对外开放。使用独立 /dev、/tmp 和 offscreen 插件，不连接桌面或设备。
+
+测试通过 LD_PRELOAD 加载 Qt 驱动，在事件循环中操作正式界面。initial 检查跨目录启动、空配置提示、选择 NIC 和“无”并保存。restart 以新进程检查配置回显及连接失败提示。missing 检查旧 COM3，broken 检查损坏的 base.xml。各场景检查取消退出和确认退出，要求进程正常结束。
+
+未设置 QT_IM_MODULE 时仍默认 qtvirtualkeyboard，已设置时保留用户选择。重启用例使用 compose 核对变量未被覆盖。离屏验证不覆盖真实桌面渲染、输入法交互和触摸键盘弹出。
+
+## 阶段 7 图像离线回归
+
+沿用阶段 6.1 的完整构建命令，输出目录改为 `build/stage7/full`。启动脚本指定 stage7 使用本轮正式程序。以下命令从仓库根目录执行：
+
+```bash
+bash tests/startup/test-startup.sh stage7
+(
+  cd build/stage7/full/mainwindow || exit 1
+  export QT_QPA_PLATFORM=offscreen
+  timeout 40 ./tst_mainwindow packedFrame previewPixels previewGeometry previewLifetime currentFrameStorageFailure
+  QT_SCALE_FACTOR=2 timeout 30 ./tst_mainwindow previewGeometry previewPixels
+)
+```
+
+packedFrame 分别选择 PZM4343Z 和 PZM3543Z，每款均从工作线程注入 7×8 的 8 位及 16 位紧密排列梯度帧。逐字节对比 AOF，按行对比 TIFF 解码像素、尺寸和位深，另核对默认反色预览。模拟 SDK 回调独立由 pzmlifecycle 的 images 用例覆盖。以上尺寸仅用于验证奇数宽度与行对齐，不代表真实面板规格。
+
+previewPixels 使用行尾填充、纯色和小范围梯度核对自动及手动窗宽窗位、反色和亮度。previewGeometry 对照离屏绘制和鼠标像素信息。previewLifetime 用 QImage 清理回调核对连续 64 帧替换及清空时的缓冲释放。该检查不覆盖真实 SDK 内存或长时间满分辨率采集。

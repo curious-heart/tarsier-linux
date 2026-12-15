@@ -511,6 +511,8 @@ void MainWindow::InitActions(){
         statusBar()->showMessage(tr("基础配置无效，未连接设备。请修复 data/base.xml 后重启。"));
     else if (!cfg.getExposureOptsCfg().contains(system.currExposureOpt))
         statusBar()->showMessage(tr("原曝光选项不可用，请重新选择参数并确认系统设置。"));
+    else if (system.hvCtrlIntfName.isEmpty())
+        statusBar()->showMessage(tr("未选择下位机接口，请在系统设置中选择接口。"));
     else if (!SystemSetting::interfaceAvailable(system.hvCtrlIntfName))
         statusBar()->showMessage(tr("下位机接口 %1 不可用，请在系统设置中选择接口。").arg(system.hvCtrlIntfName));
     else if (!system.communicationValid())

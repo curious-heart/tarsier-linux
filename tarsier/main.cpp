@@ -10,7 +10,8 @@
 int main(int argc, char *argv[])
 {
     int ret;
-    qputenv("QT_IM_MODULE", QByteArray("qtvirtualkeyboard"));
+    if (!qEnvironmentVariableIsSet("QT_IM_MODULE"))
+        qputenv("QT_IM_MODULE", QByteArray("qtvirtualkeyboard"));
     //qputenv("QT_DEBUG_PLUGINS", "1");
 
     if(QT_VERSION>=QT_VERSION_CHECK(5,6,0))

@@ -118,9 +118,9 @@ class MainWindowTest : public QObject
         QCoreApplication::processEvents();
     }
 
-    void connectDetector(MainWindow &window)
+    void connectDetector(MainWindow &window, const QString &model = "PZM4343Z")
     {
-        choose(window, "PZM4343Z");
+        choose(window, model);
         window.findChild<QPushButton *>("connect")->click();
         auto *fpd = window.findChild<CPZM_Fpd *>();
         QVERIFY(fpd);
@@ -841,18 +841,122 @@ private slots:
         QVERIFY(expose->isEnabled());
     }
 
+    void previewPixels()
+    {
+        ImageLabel label;
+        QSignalSpy window(&label, &ImageLabel::wwwlChanged);
+        QSignalSpy info(&label, &ImageLabel::imgInfoDisplay);
+        QImage image(3, 2, QImage::Format_Grayscale16);
+        const quint16 pixels[] = {100, 101, 102, 103, 104, 105};
+        for (int y = 0; y < 2; ++y)
+        {
+            auto *row = reinterpret_cast<quint16 *>(image.scanLine(y));
+            std::copy_n(pixels + 3*y, 3, row);
+            row[3] = 65535; // 行尾填充不得参与极值计算。
+        }
+        label.loadImage(image, "odd");
+        QCOMPARE(info.last().first().toString(), QString("w:3,h:2\nmin:100,max:105"));
+        QCOMPARE(window.last(), QVariantList({5, 102}));
+        for (bool invert : {false, true, true, false})
+        {
+            label.antiColorImage(invert);
+            QVERIFY(label.saveImage("preview.tif"));
+            QImage preview("preview.tif");
+            QCOMPARE(preview.format(), QImage::Format_Grayscale16);
+            for (int i = 0; i < 6; ++i)
+            {
+                auto *row = reinterpret_cast<const quint16 *>(preview.constScanLine(i / 3));
+                QCOMPARE(row[i % 3], quint16((invert ? 5-i : i)*13107));
+            }
+        }
+        label.operateImage(Enm_WWWL_Operat);
+        QTest::mousePress(&label, Qt::LeftButton, Qt::NoModifier, QPoint(10, 10));
+        QMouseEvent drag(QEvent::MouseMove, QPointF(13, 11), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(&label, &drag);
+        QTest::mouseRelease(&label, Qt::LeftButton, Qt::NoModifier, QPoint(13, 11));
+        QCOMPARE(window.last(), QVariantList({35, 112}));
+        QVERIFY(label.saveImage("preview.tif"));
+        const QImage adjusted("preview.tif");
+        QCOMPARE(adjusted.pixelColor(2, 1).rgba64().red(), quint16(10 * 65535 / 35));
+
+        label.setBrightImage(0.5f);
+        QVERIFY(label.saveImage("preview.tif"));
+        const QImage bright("preview.tif");
+        QCOMPARE(bright.pixelColor(2, 1).rgba64().red(), quint16(105 + 32767));
+        QCOMPARE(image.pixelColor(2, 1).rgba64().red(), quint16(105));
+
+        QImage flat(7, 5, QImage::Format_Grayscale8);
+        flat.fill(83);
+        label.loadImage(flat, "flat");
+        QCOMPARE(window.last(), QVariantList({65535, 32767}));
+        QVERIFY(label.saveImage("preview.tif"));
+        const QImage uniform("preview.tif");
+        QCOMPARE(uniform.pixelColor(6, 4).rgba64().red(), quint16(83 * 257));
+    }
+
+    void previewGeometry()
+    {
+        ImageLabel label;
+        label.resize(300, 300);
+        QImage image(3, 2, QImage::Format_Grayscale16);
+        image.fill(0);
+        reinterpret_cast<quint16 *>(image.scanLine(1))[2] = 65535;
+        label.loadImage(image, "geometry");
+        QSignalSpy value(&label, &ImageLabel::pxInfoUpdate);
+        auto verify = [&](QPoint point) {
+            const auto rendered = label.grab().toImage();
+            QCOMPARE(rendered.pixelColor(point * label.devicePixelRatioF()), QColor(Qt::white));
+            QMouseEvent move(QEvent::MouseMove, point, Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(&label, &move);
+            QCOMPARE(value.last().first().toString(), QString("x=2,y=1\nvalue:65535"));
+        };
+        verify({250, 200});
+        label.rotateImage();
+        verify({100, 250});
+        for (int i = 0; i < 20; ++i)
+            label.OnZoomOutImage();
+        verify({125, 200});
+        for (int i = 0; i < 20; ++i)
+            label.OnZoomInImage();
+        verify({100, 250});
+        for (int i = 0; i < 3; ++i)
+            label.rotateImage();
+        verify({250, 200});
+    }
+
+    void previewLifetime()
+    {
+        int released = 0;
+        quint16 pixels[64] = {};
+        ImageLabel label;
+        for (int i = 0; i < 64; ++i)
+        {
+            QImage frame(reinterpret_cast<uchar *>(pixels), 8, 8, QImage::Format_Grayscale16,
+                         [](void *counter) { ++*static_cast<int *>(counter); }, &released);
+            label.loadImage(frame);
+            QCOMPARE(released, i);
+        }
+        label.loadImage({}, {}, true);
+        QCOMPARE(released, 64);
+    }
+
     void packedFrame_data()
     {
         QTest::addColumn<int>("bits");
-        QTest::newRow("gray8") << 8;
-        QTest::newRow("gray16") << 16;
+        QTest::addColumn<QString>("model");
+        for (const auto &model : QStringList{"PZM4343Z", "PZM3543Z"})
+            for (int bits : {8, 16})
+                QTest::newRow(qPrintable(model + "-" + QString::number(bits))) << bits << model;
     }
 
     void packedFrame()
     {
         QFETCH(int, bits);
+        QFETCH(QString, model);
         MainWindow window;
-        connectDetector(window);
+        connectDetector(window, model);
+        auto *preview = window.findChild<ImageLabel *>("preview");
+        QSignalSpy loaded(preview, &ImageLabel::imageLoaded);
         const QDir raw("captures/offline/aof");
         const auto before = raw.entryList(QDir::Files);
         auto *expose = window.findChild<QPushButton *>("exposure");
@@ -872,6 +976,14 @@ private slots:
         worker.join();
         QVERIFY(!expose->isEnabled());
         QTRY_VERIFY(expose->isEnabled());
+        QCOMPARE(loaded.count(), 1);
+        QVERIFY(preview->saveImage("rendered.tif"));
+        const QImage rendered("rendered.tif");
+        QCOMPARE(rendered.size(), QSize(width, height));
+        QCOMPARE(rendered.depth(), 16);
+        // 预览默认反色。递增梯度的首尾应映射至白和黑。
+        QCOMPARE(rendered.pixelColor(0, 0).rgba64().red(), quint16(65535));
+        QCOMPARE(rendered.pixelColor(width-1, height-1).rgba64().red(), quint16(0));
         auto saved = raw.entryList(QDir::Files);
         for (const auto &file : before)
             saved.removeAll(file);

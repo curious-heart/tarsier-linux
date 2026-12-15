@@ -7,6 +7,8 @@
 #include "settingcfg.h"
 
 #include "systemsetting.h"
+#include "offline_devices.h"
+#include "pzm/pzm_fpd.h"
 #include "../mycontroller/ptyhelper.h"
 #include <QStatusBar>
 #include <QMessageBox>
@@ -213,8 +215,131 @@ private slots:
         QTRY_VERIFY(button("exposure")->isEnabled());
     }
 
+    void serialEthernet_data()
+    {
+        QTest::addColumn<QString>("model");
+        QTest::addColumn<bool>("detectorFirst");
+        QTest::newRow("4343Z-rtu-first") << QString("PZM4343Z") << false;
+        QTest::newRow("3543Z-detector-first") << QString("PZM3543Z") << true;
+    }
+
+    void serialEthernet()
+    {
+        QFETCH(QString, model);
+        QFETCH(bool, detectorFirst);
+        QFile master;
+        const auto port = createPty(master);
+        QVERIFY(port.startsWith("/dev/pts/"));
+        SystemSetting::testPorts = {{port, port}};
+        QScopedValueRollback<QList<FpdNetworkInterface>> restore(testInterfaces);
+        testInterfaces = {{9, "demo0", QNetworkInterface::Ethernet,
+                           QNetworkInterface::IsUp | QNetworkInterface::IsRunning, {"192.168.11.252"}}};
+        QSettings ini("data/settingCfg.ini", QSettings::IniFormat);
+        ini.setValue("System/hvCtrlIntfName", port);
+        ini.setValue("Fpd/fpdName", model);
+        ini.setValue("Fpd/connectMedia", "Ethernet");
+        ini.setValue("Fpd/interfaceName", "demo0");
+        ini.sync();
+        SettingCfg::getInstance().readSettingConfig();
+        QSerialPort holder(port);
+        if (detectorFirst)
+            QVERIFY(holder.open(QIODevice::ReadWrite));
+        const int before = acquisitions;
+        window.reset(new MainWindow);
+        auto *fpd = window->findChild<CPZM_Fpd *>();
+        QVERIFY(fpd);
+        if (detectorFirst)
+        {
+            QTRY_VERIFY(button("systemSetting")->isEnabled());
+            button("connect")->click();
+            QVERIFY(fpd->library_loaded());
+            emit fpd->pzm_fpd_comm_sig(EVENT_LINKUP);
+            QTRY_VERIFY(button("connect")->isEnabled());
+            QVERIFY(!button("systemSetting")->isEnabled());
+            QVERIFY(!button("exposure")->isEnabled());
+            holder.close();
+            button("connect")->click();
+            QTRY_VERIFY_WITH_TIMEOUT(button("systemSetting")->isEnabled(), 7000);
+            selectPort(port);
+            fpd = window->findChild<CPZM_Fpd *>();
+            QVERIFY(fpd);
+        }
+        QCOMPARE(frame(master), rtu("0103000b0001"));
+        QVERIFY(!button("connect")->isEnabled());
+        answer(master, rtu("0103020000"));
+        for (auto hex : {"010600050046", "010600060bb8", "0106000701f4"})
+        {
+            QCOMPARE(frame(master), rtu(hex));
+            QVERIFY(!button("exposure")->isEnabled());
+            answer(master, rtu(hex));
+        }
+        QCOMPARE(frame(master), rtu("0103000e0001"));
+        answer(master, rtu("010302005a"));
+        QVERIFY(!button("exposure")->isEnabled());
+        button("connect")->click();
+        QCOMPARE(fpd->get_fpd_used_if_idx(), 9);
+        QVERIFY(!button("exposure")->isEnabled());
+        emit fpd->pzm_fpd_comm_sig(EVENT_LINKUP);
+        QTRY_VERIFY(button("exposure")->isEnabled());
+
+        if (!detectorFirst)
+        {
+            // 探测器掉线后 DR 仍应保持轮询。旧连接的排队上线事件无效。
+            emit fpd->pzm_fpd_comm_sig(EVENT_LINKDOWN);
+            emit fpd->pzm_fpd_comm_sig(EVENT_LINKUP);
+            QTRY_VERIFY(!fpd->library_loaded());
+            QElapsedTimer elapsed;
+            elapsed.start();
+            int polls = 0;
+            while (!button("connect")->isEnabled() && elapsed.elapsed() < 7000)
+            {
+                QVERIFY(!button("exposure")->isEnabled());
+                const auto request = frame(master);
+                if (request.isEmpty())
+                    continue;
+                if (request == rtu("010300080002"))
+                    answer(master, rtu("01030400000000"));
+                else if (request == rtu("010300070001"))
+                    answer(master, rtu("01030201f4"));
+                else
+                {
+                    QCOMPARE(request, rtu("010300040001"));
+                    answer(master, rtu("0103020000"));
+                }
+                ++polls;
+            }
+            QVERIFY(polls > 0);
+            QVERIFY(button("connect")->isEnabled());
+            button("connect")->click();
+            QVERIFY(!button("exposure")->isEnabled());
+            emit fpd->pzm_fpd_comm_sig(EVENT_LINKUP);
+            QTRY_VERIFY(button("exposure")->isEnabled());
+        }
+        master.close();
+        QTRY_VERIFY(!button("exposure")->isEnabled());
+        QVERIFY(fpd->library_loaded());
+        QTRY_VERIFY(button("connect")->isEnabled());
+        QVERIFY(!button("systemSetting")->isEnabled());
+        QCOMPARE(acquisitions, before);
+        QVERIFY(!QFile::exists("data/.exposure-pending"));
+    }
+
+    void serialRecovery_data()
+    {
+        QTest::addColumn<QString>("model");
+        QTest::newRow("none") << QString("None");
+        QTest::newRow("ethernet") << QString("PZM4343Z");
+    }
+
     void serialRecovery()
     {
+        QFETCH(QString, model);
+        QSettings ini("data/settingCfg.ini", QSettings::IniFormat);
+        ini.setValue("Fpd/fpdName", model);
+        ini.setValue("Fpd/connectMedia", "Ethernet");
+        ini.sync();
+        SettingCfg::getInstance().readSettingConfig();
+        const int checks = networkChecks;
         QFile master;
         const auto port = createPty(master);
         QVERIFY(port.startsWith("/dev/pts/"));
@@ -229,6 +354,7 @@ private slots:
                         QCryptographicHash::Sha256).toHex()), qint64(64));
             pending.close();
             window.reset(new MainWindow);
+            QVERIFY(!button("connect")->isEnabled());
             if (endpoint == port)
                 QTimer::singleShot(0, this, [] {
                     auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
@@ -256,7 +382,28 @@ private slots:
         QVERIFY(pending.exists());
         answer(master, rtu("01030600460bb801f4"));
         QTRY_VERIFY(!pending.exists());
-        QVERIFY(button("exposure")->isEnabled());
+        QCOMPARE(networkChecks, checks);
+        QCOMPARE(button("exposure")->isEnabled(), model == "None");
+        QCOMPARE(button("connect")->isEnabled(), model != "None");
+        if (model != "None")
+        {
+            QScopedValueRollback<QList<FpdNetworkInterface>> restore(testInterfaces);
+            testInterfaces.clear();
+            button("connect")->click();
+            QTRY_VERIFY(window->statusBar()->currentMessage().contains("Ethernet"));
+            QVERIFY(!button("exposure")->isEnabled());
+            QVERIFY(button("connect")->isEnabled());
+            testInterfaces = {{7, "demo1", QNetworkInterface::Ethernet,
+                               QNetworkInterface::IsUp | QNetworkInterface::IsRunning, {"192.168.11.252"}}};
+            button("connect")->click();
+            auto *fpd = window->findChild<CPZM_Fpd *>();
+            QVERIFY(fpd && fpd->library_loaded());
+            QCOMPARE(fpd->get_fpd_used_if_idx(), 7);
+            QCOMPARE(networkChecks, checks + 2);
+            QVERIFY(!button("exposure")->isEnabled());
+            emit fpd->pzm_fpd_comm_sig(EVENT_LINKUP);
+            QTRY_VERIFY(button("exposure")->isEnabled());
+        }
     }
 
     void tcpRefusedThenReconnect()

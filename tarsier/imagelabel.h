@@ -51,9 +51,7 @@ public slots:
     void resetImage(bool invert = true);                      //重置图片
 
 private:
-    void getImagePixelsMaxMin(QImage Img,quint32 &max, quint32 &min,
-                              quint32 max_thr = 65535, quint32 min_thr = 0);//获得图片最大值和最小值
-    QImage get8BitImage(QImage Img,int max,int min);//通过最大最小值转换图片为8位图
+    void getImagePixelsMaxMin(const QImage &image, quint32 &maximum, quint32 &minimum);
     QImage getWWWLImage(QImage Img,int ww,int wl);//获得窗宽窗位图
     QImage AdjustContrastAndBrightness(QImage Img, float iContrastCoefficient, float iBrightCoefficient);//调整亮度和对比度
     void update_px_info_lbl(int mouse_x, int mouse_y);
@@ -87,8 +85,8 @@ private:
 
     //QLabel m_px_info_lbl;
     bool m_img_loaded = false;
-    QRect m_img_wnd_rect;
-    QTransform m_combined_trans, m_img_wnd_ori_trans/*from window coord to img coord*/;
+    QRectF m_img_wnd_rect;
+    QTransform m_combined_trans/*from window coord to img coord*/;
     QString m_img_sn;
 };
 

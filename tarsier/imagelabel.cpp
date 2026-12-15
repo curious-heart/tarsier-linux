@@ -85,16 +85,12 @@ void ImageLabel::paintEvent(QPaintEvent *event)
          * update_px_info_lbl function.
          */
         int area_w = this->width(), area_h = this->height();
-        painter.setWindow(-1 * area_w/2, -1 * area_h/2, area_w, area_h);
-
-        int img_w = Image.width(), img_h = Image.height();
-        m_img_wnd_rect.setRect(-1 * img_w/2, -1 * img_h/2, img_w, img_h);
-        m_img_wnd_ori_trans.reset();
-        m_img_wnd_ori_trans.translate(-1 * m_img_wnd_rect.left(), -1 * m_img_wnd_rect.top());
+        m_img_wnd_rect = QRectF(-Image.width() / 2.0, -Image.height() / 2.0,
+                                Image.width(), Image.height());
 
         QTransform img_world_trans;
         img_world_trans.rotate(AngleValue);
-        QRect img_fit_rotate_rect = img_world_trans.mapRect(m_img_wnd_rect);
+        QRectF img_fit_rotate_rect = img_world_trans.mapRect(m_img_wnd_rect);
         QSizeF img_fit_rotate_scale_size(img_fit_rotate_rect.width(),
                                          img_fit_rotate_rect.height());
         img_fit_rotate_scale_size.scale(QSizeF(area_w, area_h), Qt::KeepAspectRatio);
@@ -105,7 +101,7 @@ void ImageLabel::paintEvent(QPaintEvent *event)
         float fit_area_scale_y = 1.0 * f_r_s_height / img_fit_rotate_rect.height();
 
         img_world_trans.reset();
-        img_world_trans.translate(XPtInterval, YPtInterval);
+        img_world_trans.translate(area_w / 2.0 + XPtInterval, area_h / 2.0 + YPtInterval);
         img_world_trans.scale(ZoomValue * fit_area_scale_x, ZoomValue * fit_area_scale_y);
         img_world_trans.rotate(AngleValue);
 
@@ -114,10 +110,7 @@ void ImageLabel::paintEvent(QPaintEvent *event)
         // 绘制图像
         painter.drawImage(m_img_wnd_rect, Image);
 
-        float dpr = this->devicePixelRatioF();
-        QTransform dpr_invert_trans;
-        dpr_invert_trans.scale(1/dpr, 1/dpr);
-        m_combined_trans = painter.combinedTransform() * dpr_invert_trans;
+        m_combined_trans = painter.worldTransform();
     }
 }
 //鼠标滚轮滚动
@@ -221,44 +214,12 @@ void ImageLabel::update_px_info_lbl(int mouse_x, int mouse_y)
             DIY_LOG(LOG_ERROR, "Image combined transform is singular...");
             return;
         }
-        /* This part of coordinates-transform MUST be coordinated with that in
-         * paintEvent function.
-         */
-        int wnd_mouse_x, wnd_mouse_y, img_data_x, img_data_y;
-        inverted_trans.map(mouse_x, mouse_y, &wnd_mouse_x, &wnd_mouse_y);
-        m_img_wnd_ori_trans.map(wnd_mouse_x, wnd_mouse_y, &img_data_x, &img_data_y);
-        if(m_img_wnd_rect.contains(wnd_mouse_x, wnd_mouse_y))
+        const QPointF pos = inverted_trans.map(QPointF(mouse_x, mouse_y)) - m_img_wnd_rect.topLeft();
+        const int x = qFloor(pos.x()), y = qFloor(pos.y());
+        if (PrimImage.valid(x, y))
         {
-            m_img_wnd_ori_trans.map(wnd_mouse_x, wnd_mouse_y, &img_data_x, &img_data_y);
-            if(PrimImage.valid(img_data_x, img_data_y))
-            {
-                info_s = QString("x=%1,y=%2\n") .arg(img_data_x).arg(img_data_y);
-                quint64 px_idx = quint64(img_data_y * PrimImage.width() + img_data_x);
-                if(PrimImage.format() == QImage::Format_Grayscale16)
-                {
-                    const quint16* px_ptr = (const quint16*)PrimImage.constBits();
-                    quint16 px_value = *(px_ptr + px_idx);
-                    info_s += QString("value:%1").arg(px_value);
-                }
-                else
-                {//assuming 8 bit.
-                    const quint8* px_ptr = (const quint8*)PrimImage.constBits();
-                    quint8 px_value = *(px_ptr + px_idx);
-                    info_s += QString("value:%1").arg(px_value);
-                }
-            }
-            else
-            {
-                info_s = "";
-                DIY_LOG(LOG_ERROR, QString("Image size: %1, %2; pixel (%3, %4) is invalid "
-                                           "in this image").arg(PrimImage.width())
-                        .arg(PrimImage.height()).arg(img_data_x).arg(img_data_y));
-
-            }
-        }
-        else
-        {
-            info_s = "";
+            const auto *row = reinterpret_cast<const quint16 *>(PrimImage.constScanLine(y));
+            info_s = QString("x=%1,y=%2\nvalue:%3").arg(x).arg(y).arg(row[x]);
         }
         emit pxInfoUpdate(info_s);
     }
@@ -299,35 +260,16 @@ void ImageLabel::OnSelectImage()
     QFile file(LocalFileName);
     if (!file.exists())
         return;
-    PrimImage.load(LocalFileName);
-
-    // int max,min;
-    // getImagePixelsMaxMin(PrimImage,max,min);
-    // PrimImage=get8BitImage(PrimImage,max,min);
-
-    m_img_loaded = true;
-    m_img_sn = QFileInfo(LocalFileName).baseName();
-    setMouseTracking(true);
-    display_img_info();
-
-    /*
-    Image=PrimImage.copy();
-    ZoomValue = 1.0;
-    XPtInterval = 0;
-    YPtInterval = 0;
-    contrastRatio = 0;
-    brightRatio = 0;
-    set_def_WWWL();
-    update();
-    */
-    resetImage();
-
-    emit imageLoaded();
-
+    const QImage selected(LocalFileName);
+    if (!selected.isNull())
+        loadImage(selected, QFileInfo(LocalFileName).baseName(), false, true);
 }
 
 void ImageLabel::loadImage(QImage img, QString img_sn, bool clear_img, bool invert)
 {
+    // 窗宽窗位、反色及取值统一使用 16 位灰度预览，保存的采集原图不参与变换。
+    if (!clear_img && !img.isNull() && img.format() != QImage::Format_Grayscale16)
+        img = img.convertToFormat(QImage::Format_Grayscale16);
     m_img_loaded = !clear_img && !img.isNull();
     setMouseTracking(m_img_loaded);
     if (!m_img_loaded)
@@ -452,13 +394,12 @@ void ImageLabel::rotateImage()
  */
 void ImageLabel::antiColorImage(bool state)
 {
-    //Image.invertPixels();
-    invertState=state;
-    /*
-    PrimImage.invertPixels();
-    Image=PrimImage.copy();
-    */
-    Image.invertPixels();
+    if (!m_img_loaded || invertState == state)
+        return;
+    invertState = state;
+    Image = PrimImage.copy();
+    if (state)
+        Image.invertPixels();
     set_def_WWWL();
     update();
 }
@@ -484,16 +425,14 @@ void ImageLabel::operateImage(Enm_OperateType operate)
  */
 void ImageLabel::resetImage(bool invert)
 {
+    if (!m_img_loaded)
+        return;
     Image=PrimImage.copy();
     invertState = invert;
     if(invertState)
     {
         Image.invertPixels();
     }
-    /*
-    WW=65447;
-    WL=32810;
-    */
     set_def_WWWL();
     ZoomValue = 1.0;
     XPtInterval = 0;
@@ -506,182 +445,59 @@ void ImageLabel::resetImage(bool invert)
 
 /**
  * @brief ImageLabel::getImagePixelsMaxMin 获得图片最大值和最小值
- * @param Img 图片
- * @param max 最大值
- * @param min 最小值
+ * @param image 16 位灰度预览
+ * @param maximum 最大值
+ * @param minimum 最小值
  */
-void ImageLabel::getImagePixelsMaxMin(QImage Img,quint32 &max, quint32 &min,
-                                      quint32 max_thr, quint32 min_thr)
+void ImageLabel::getImagePixelsMaxMin(const QImage &image, quint32 &maximum, quint32 &minimum)
 {
-    int pixels = Img.width() * Img.height();
-    if(Img.format()==QImage::Format_Grayscale16){
-        max = 0; min = 65535;
-        unsigned short int * data = (unsigned short int *)Img.bits();
-        for(int i = 0; i < pixels; i++)
+    maximum = 0;
+    minimum = 65535;
+    // Qt 自有图像的每行可能包含对齐填充，不能按 width * height 平铺访问。
+    for (int y = 0; y < image.height(); ++y)
+    {
+        const auto *row = reinterpret_cast<const quint16 *>(image.constScanLine(y));
+        for (int x = 0; x < image.width(); ++x)
         {
-            max = ((max<*(data+i)) && (*(data+i) <= max_thr)) ? * (data+i) : max;
-            min = ((min>*(data+i)) && (*(data+i) >= min_thr)) ? * (data+i) : min;
-        }
-    }
-    else
-    {//assuming 8 bit
-        max = 0; min = 255;
-        uchar *data = Img.bits();
-        for(int i = 0; i < pixels; i++)
-        {
-            max = ((max<*(data+i)) && (*(data+i) <= max_thr)) ? * (data+i) : max;
-            min = ((min>*(data+i)) && (*(data+i) >= min_thr)) ? * (data+i) : min;
+            maximum = qMax(maximum, quint32(row[x]));
+            minimum = qMin(minimum, quint32(row[x]));
         }
     }
 }
 
-/**
- * @brief ImageLabel::get8BitImage 通过最大最小值转换图片为8位图
- * @param Img 图片
- * @param max 最大值
- * @param min 最小值
- * @return
- */
-QImage ImageLabel::get8BitImage(QImage Img,int max, int min)
+QImage ImageLabel::getWWWLImage(QImage image, int ww, int wl)
 {
-    int pixels = Img.width() * Img.height();
-    if(Img.format()==QImage::Format_Grayscale8){
-        uchar *data = Img.bits();
-        for(int i = 0; i < pixels; i++){
-            *(data+i)=(*(data+i)-min)*255.0/(double)(max - min);
-        }
-    }else if(Img.format()==QImage::Format_Grayscale16){
-        QImage grayImg(Img.width(),Img.height(),QImage::Format_Grayscale8);
-        uchar *grayImgDataPtr = grayImg.bits();
-        unsigned short int * data = (unsigned short int *)Img.bits();
-        for(int i = 0; i < pixels; i++){
-            *(grayImgDataPtr+i)=(*(data+i)-min)*255.0/(double)(max - min);
-        }
-        Img=grayImg;
-    }
-    return Img;
-}
-
-/**
- * @brief ImageLabel::getWWWLImage 获得窗宽窗位图
- * @param Img 图片
- * @param ww 窗宽值
- * @param wl 窗位值
- * @return
- */
-QImage ImageLabel::getWWWLImage(QImage Img,int ww, int wl)
-{
-    //    int min = wl - ww/2.0;
-    //    int max = wl + ww/2.0;
-
-//    float a = 256.0 / wl;
-//    float b = 128.0 - a * ww;
-
-    //方式一 计算方法不对
-    //    int pixels = Img.width() * Img.height();
-    //    if(Img.format()==QImage::Format_Grayscale8){
-    //        uchar *data = Img.bits();
-    //        for(int i = 0; i < pixels; i++){
-    //            if (*(data+i) < min){
-    //                *(data+i) = 0;
-    //                continue;
-    //            }
-    //            if (*(data+i) > max){
-    //                *(data+i) = 255;
-    //                continue;
-    //            }
-    //            *(data+i)=(*(data+i)-min)*255.0/(double)(max - min);
-    //        }
-    //    }
-    //****方式2，获取到的像素不对
-    //    for(int i = 0; i < Img.height(); i++){
-    //        for(int j = 0; j < Img.width(); j++){
-    //            QRgb aa = Img.pixel(j,i);
-    //            Img.setPixel(j, i, Img.pixel(j,i) * a + b);
-    //        }
-    //    }
-    //***方式3
-//    int pixels = Img.width() * Img.height();
-//    unsigned   short *data = (short*)Img.bits();
-//    for(int i = 0; i < pixels; i++){
-//        *(data+i)=*(data+i) * a + b;
-//    }
-    // 方式4
-    float min = (2 * wl - ww) / 2 + 0.5;
-    float max = (2 * wl + ww) / 2 + 0.5;
-    float gamma = 1;
-    double dFactor = 65535.0 / (double)(max - min);
-    int pixels = Img.width() * Img.height();
-    unsigned short *data = (unsigned short*)Img.bits();
-    for (int i=0; i < pixels; i++) {
-        if(*(data+i) < min){
-            *(data+i) = 0;
-            continue;
-        }
-        if(*(data+i) > max){
-            *(data+i) = 65535;
-            continue;
-        }
-
-      //  *(data+i)=255.0 * qPow((float)(*(data+i) / (max - min)), 1.0 / gamma);
-         *(data+i)=(int)((*(data+i) - min)*dFactor);
-
-        if(*(data+i) < 0){
-            *(data+i) = 0;
-            continue;
-        }
-        else if(*(data+i) > 65535){
-            *(data+i) = 65535;
-            continue;
-        }
-    }
-
-    return Img;
-}
-
-/**
- * @brief ImageLabel::AdjustContrastAndBrightness 调节对比度和亮度
- * @param Img
- * @param iContrastCoefficient 对比度系数 取值范围0到1
- * @param iBrightCoefficient 亮度系数 取值范围-1到1
- * @return
- */
-QImage ImageLabel::AdjustContrastAndBrightness(QImage Img, float iContrastCoefficient, float iBrightCoefficient)
-{
-    if(iContrastCoefficient>1.0){
-        iContrastCoefficient=1.0;
-    }
-    if(iContrastCoefficient<0){
-        iContrastCoefficient=0;
-    }
-    if(iBrightCoefficient>1.0){
-        iBrightCoefficient=1.0;
-    }
-    if(iBrightCoefficient<-1.0){
-        iBrightCoefficient=-1.0;
-    }
-    int pixels = Img.width() * Img.height();
-    int gray;
-    if(Img.format()==QImage::Format_Grayscale8){
-        int iBrightValue=0xff * iBrightCoefficient;
-        uchar *data = Img.bits();
-        for (int i = 0; i < pixels; ++i)
+    // 使用整数窗下限，保证奇数窗宽的两个端点准确映射到黑和白。
+    if (ww <= 0)
+        return image;
+    const int lower = wl - ww / 2;
+    for (int y = 0; y < image.height(); ++y)
+    {
+        auto *row = reinterpret_cast<quint16 *>(image.scanLine(y));
+        for (int x = 0; x < image.width(); ++x)
         {
-            gray = *(data+i) + (*(data+i) - 127.5) * iContrastCoefficient * 10 + iBrightValue;
-            *(data+i) = (gray < 0x00) ? 0x00 : (gray > 0xff) ? 0xff : gray;
-        }
-    }else if(Img.format()==QImage::Format_Grayscale16){
-        int iBrightValue=0xffff * iBrightCoefficient;
-        unsigned short int * data = (unsigned short int *)Img.bits();
-        for (int i = 0; i < pixels; ++i)
-        {
-            gray = *(data+i) + (*(data+i) - 32767.5) * iContrastCoefficient * 10 + iBrightValue;
-            *(data+i) = (gray < 0x00) ? 0x00 : (gray > 0xffff) ? 0xffff : gray;
+            const quint32 offset = qBound(0, int(row[x]) - lower, ww);
+            row[x] = quint16(offset * 65535u / quint32(ww));
         }
     }
-    return Img;
+    return image;
 }
 
+QImage ImageLabel::AdjustContrastAndBrightness(QImage image, float contrast, float bright)
+{
+    contrast = qBound(0.0f, contrast, 1.0f);
+    const int delta = int(65535 * qBound(-1.0f, bright, 1.0f));
+    for (int y = 0; y < image.height(); ++y)
+    {
+        auto *row = reinterpret_cast<quint16 *>(image.scanLine(y));
+        for (int x = 0; x < image.width(); ++x)
+        {
+            const int gray = int(row[x] + (row[x] - 32767.5) * contrast * 10 + delta);
+            row[x] = quint16(qBound(0, gray, 65535));
+        }
+    }
+    return image;
+}
 
 //右键菜单
 void ImageLabel::contextMenuEvent(QContextMenuEvent *event)
@@ -703,6 +519,12 @@ void ImageLabel::set_def_WWWL()
     //calculate ww and wl.
     quint32 min_val, max_val;
     getImagePixelsMaxMin(Image, max_val, min_val);
+    // 纯色图采用全灰阶窗口，保留原灰度并避免窗宽为零。
+    if (min_val == max_val)
+    {
+        min_val = 0;
+        max_val = 65535;
+    }
     WW = max_val - min_val;
     WL = (max_val + min_val) / 2;
 
