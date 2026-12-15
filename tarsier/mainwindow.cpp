@@ -34,43 +34,10 @@
 
 #include "logger.h"
 
-enum Enm_Controller_Address
-{
-    HSV = 0,                            //软硬件版本
-    OTA = 1,                            //OTA升级
-    BaudRate = 2,                       //波特率
-    ServerAddress = 3,                  //设备地址
-    State = 4,                          //状态
-    VoltSet = 5,  					 	//5管电压设置值
-    FilamentSet = 6,					//6 管设置值电流 （决定灯丝电流决定管电流）
-    ExposureTime = 7,                   //曝光时间
-    Voltmeter = 8,                      //管电压读出值
-    Ammeter = 9,                        //管电流读出值
-    RangeIndicationStatus = 10,         //范围指示状态
-    ExposureStatus = 11,                //曝光状态
-    RangeIndicationStart = 12,          //范围指示启动
-    ExposureStart = 13,                 //曝光启动
-    BatteryLevel = 14,                  //电池电量
-    BatteryVoltmeter = 15,
-    OilBoxTemperature = 16,             //电池电压高位
-    Fixpos = 18, 								//18 油盒温度低位
-    Fixval = 19, 								//19 充能状态
-    Workstatus = 20,						//20充能状态
-    exposureCount = 21,                     //曝光次数
-};
-
+#include "dr/dr_registers.h"
+#include "dr/dr_parameters.h"
 
 static const int sg_pzm_fpd_connection_time = 30; //30s.
-//static float exposureTimeList[30]={0.13, 0.14, 0.15, 0.16, 0.17, 0.18, 0.19, 0.20, 0.25, 0.30,
-//                                   0.35, 0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80,
-//                                   0.85, 0.90, 0.95, 1.00, 1.05, 1.10, 1.15, 1.20, 1.25, 1.30};
-
-static float exposureTimeList[MAX_EXPOSURE_DURA_STEP]={0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80,
-                                        0.85, 0.90, 0.95, 1.00, 1.05, 1.10, 1.15, 1.20, 1.25, 1.30};
-static quint16 durationMs(int index)
-{
-    return quint16(qRound(exposureTimeList[index] * 1000));
-}
 //static int rangeStatus=0;//范围指示未启动
 //static bool dDriveState;//D盘是否存在
 //static QImage *img=NULL;
@@ -261,7 +228,7 @@ MainWindow::MainWindow(QWidget *parent)
         MIN_TUBE_VOL, MAX_TUBE_VOL, DEF_TUBE_VOL,
         MIN_TUBE_AMT, MAX_TUBE_AMT, DEF_TUBE_AMT,
         0,  MAX_EXPOSURE_DURA_STEP - 1, DEF_EXPOSURE_DURA_IDX,
-        exposureTimeList,
+        DrParameters::seconds,
         MAX_EXPOSURE_DURA_STEP,
         true,
     };
@@ -1141,8 +1108,8 @@ void MainWindow::onReadControllerDataFinished(QMap<int, quint16> map, quint64 re
             return;
         }
         const auto &cfg = SettingCfg::getInstance().getSystemSettingCfg();
-        parametersConfirmed = map.value(VoltSet) == cfg.tubeVol && map.value(FilamentSet) == cfg.tubeAmt
-                && map.value(ExposureTime) == durationMs(cfg.exposureTimeIndex);
+        const DrParameters expected{cfg.tubeVol, cfg.tubeAmt, cfg.exposureTimeIndex};
+        parametersConfirmed = expected.matchesRecovery(map);
         resetExposure();
         if (exposureState != ExposureState::Idle)
             return;
@@ -1206,40 +1173,19 @@ void MainWindow::onReadControllerDataFinished(QMap<int, quint16> map, quint64 re
         case Enm_Controller_Address::ExposureTime://曝光时间低位
         {
             exposureTime=iter.value();
-            quint16 roundup_value = ROUNDUP_UINT16_TO_10(exposureTime);
-            /*
-            DIY_LOG(LOG_INFO,
-                    QString("ExposureTime read from controller: %1,"
-                            " rounded up to %2.").arg(exposureTime).arg(roundup_value));
-                            */
-            int loop = 0;
-            //for(;loop<40; loop++)
-            for(;loop < MAX_EXPOSURE_DURA_STEP; loop++)
+            const int index = DrParameters::monitoringIndex(exposureTime);
+            if (index < 0)
             {
-                if((exposureTimeList[loop] * 1000) == roundup_value /*exposureTime*/)
-                    break;
-            }
-            if(loop >= MAX_EXPOSURE_DURA_STEP)
-            {
-                DIY_LOG(LOG_WARN, QString("Undefined exposure time read...: %1").arg(roundup_value));
+                DIY_LOG(LOG_WARN, QString("无法匹配回读时间 %1 ms").arg(exposureTime));
                 parameterFailure();
                 return;
             }
-            else if(SettingCfg::getInstance().getSystemSettingCfg().exposureTimeIndex != loop && canWriteParameters())
+            if (SettingCfg::getInstance().getSystemSettingCfg().exposureTimeIndex != index && canWriteParameters())
             {
-                DIY_LOG(LOG_INFO,
-                        QString("Read exposure time %1 is diffrent from "
-                                          "that of set: %2.")
-                        .arg(exposureTime).arg(exposureTimeList[loop]*1000));
-
-                /* Since exposureTime may be adjust by +/- key on device, so if the read
-                 * value is valid and different from what we set, we update the cfg file
-                 * and display.
-                */
                 SystemSettingCfg &ssc=SettingCfg::getInstance().getSystemSettingCfg();
                 // 设备回读只同步本地配置和显示，避免把旧参数写回下位机。
                 const int previous = ssc.exposureTimeIndex;
-                ssc.exposureTimeIndex = loop;
+                ssc.exposureTimeIndex = index;
                 if (!update_exposureSelCombox_to_manual())
                 {
                     ssc.exposureTimeIndex = previous;
@@ -1722,10 +1668,8 @@ void MainWindow::initializeController()
     stopControllerMonitoring();
     parameterSyncFailed = false;
     parametersConfirmed = false;
-    const QMap<int, quint16> values = {
-        {VoltSet, quint16(cfg.tubeVol)}, {FilamentSet, quint16(cfg.tubeAmt)},
-        {ExposureTime, durationMs(cfg.exposureTimeIndex)}
-    };
+    const DrParameters parameters{cfg.tubeVol, cfg.tubeAmt, cfg.exposureTimeIndex};
+    const auto values = parameters.registerValues();
     // 先记录整批编号，兼容同步完成、异步乱序和重复回复。
     for (auto it = values.cbegin(); it != values.cend(); ++it)
         parameterWrites.insert(it.key(), ++nextRequestId);
@@ -2246,7 +2190,7 @@ void MainWindow::update_exposure_parameters_display_on_main()
     ui->amSet->setText(QString("%1").arg(SettingCfg::getInstance().getSystemSettingCfg().tubeAmt));
     ui->amSet->setStyleSheet("color: rgb(0, 153, 0)");
 
-    ui->exposureSettingLineEdit->setText(QString("%1").arg(exposureTimeList[SettingCfg::getInstance().getSystemSettingCfg().exposureTimeIndex]));
+    ui->exposureSettingLineEdit->setText(QString("%1").arg(DrParameters::seconds[SettingCfg::getInstance().getSystemSettingCfg().exposureTimeIndex]));
     ui->exposureSettingLineEdit->setStyleSheet("color: rgb(0, 153, 0)");
 }
 
@@ -2308,7 +2252,7 @@ QString MainWindow::get_exposure_info_str()
 {
     SystemSettingCfg &ssc=SettingCfg::getInstance().getSystemSettingCfg();
     return QString("%1kV-%2uA-%3s").arg(ssc.tubeVol) .arg(ssc.tubeAmt)
-                                 .arg(exposureTimeList[ssc.exposureTimeIndex]);
+                                 .arg(DrParameters::seconds[ssc.exposureTimeIndex]);
 }
 
 void MainWindow::receiveFrame(const FrameTag &tag, const std::shared_ptr<char> &data,

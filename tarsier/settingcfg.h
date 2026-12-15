@@ -9,15 +9,8 @@
 #include <QtXml/QDomDocument>
 #include "fpdmodels.h"
 
-#define MIN_TUBE_VOL 55 //kv
-#define MAX_TUBE_VOL 90
-#define DEF_TUBE_VOL 70
-#define MIN_TUBE_AMT 500 //mA
-#define MAX_TUBE_AMT 8000
-#define DEF_TUBE_AMT 3000
+#include "dr/dr_parameters.h"
 
-#define MAX_EXPOSURE_DURA_STEP 17 //idx. refer to exposureTimeList in MainWindow.cpp.
-#define DEF_EXPOSURE_DURA_IDX 3
 #define DEF_CURR_EXPOSURE_OPT 1
 
 extern const QString gs_hvCtrlIntfName_NIC;

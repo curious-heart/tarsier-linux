@@ -41,9 +41,7 @@ bool SettingCfg::check_exposure_opt_value(const exposure_opt_item_t &item) const
     if (item.type == exposure_opt_type_manual)
         return true;
     return item.type == exposure_opt_type_auto
-            && item.vol >= MIN_TUBE_VOL && item.vol <= MAX_TUBE_VOL
-            && item.amt >= MIN_TUBE_AMT && item.amt <= MAX_TUBE_AMT
-            && item.dura >= 0 && item.dura < MAX_EXPOSURE_DURA_STEP;
+            && DrParameters{item.vol, item.amt, item.dura}.valid();
 }
 
 /**
@@ -67,9 +65,7 @@ SettingCfg::SettingCfg(QObject *parent): QObject(parent){
 
 bool SystemSettingCfg::exposureValid() const
 {
-    return tubeVol >= MIN_TUBE_VOL && tubeVol <= MAX_TUBE_VOL
-            && tubeAmt >= MIN_TUBE_AMT && tubeAmt <= MAX_TUBE_AMT
-            && exposureTimeIndex >= 0 && exposureTimeIndex < MAX_EXPOSURE_DURA_STEP;
+    return DrParameters{tubeVol, tubeAmt, exposureTimeIndex}.valid();
 }
 
 bool SystemSettingCfg::communicationValid() const

@@ -103,3 +103,6 @@ runtime.commands = /bin/sh $$shell_quote($$PWD/deploy-runtime.sh) $$shell_quote(
 runtime_app.target = $(TARGET)
 runtime_app.depends = | deploy-runtime
 QMAKE_EXTRA_TARGETS += runtime runtime_app
+
+SOURCES += dr/dr_parameters.cpp
+HEADERS += dr/dr_parameters.h dr/dr_registers.h

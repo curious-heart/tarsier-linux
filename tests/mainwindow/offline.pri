@@ -19,3 +19,5 @@ HEADERS += $$app/mainwindow.h $$app/ExpoParamSettingdialog.h $$app/exitsystem.h 
 FORMS += $$app/mainwindow.ui $$app/ExpoParamSettingdialog.ui $$app/exitsystem.ui \
     $$app/fpdsetting.ui $$app/systemsetting.ui $$app/lowbatterywarning.ui $$app/maskwidget.ui
 RESOURCES += $$app/source.qrc
+
+SOURCES += $$app/dr/dr_parameters.cpp
