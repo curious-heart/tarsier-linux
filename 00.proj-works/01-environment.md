@@ -199,3 +199,26 @@ interfaceName=enp3s0
 - `interfaceName` 可留空或省略。连接时自动查找唯一符合介质、启用、链路运行且具有目标 IPv4 的非回环接口。多张匹配时需要指定名称。指定后只检查该网卡。
 - 校验失败时按状态栏提示修正系统网络，再点击连接即可。界面 IP 显示最近一次连接前匹配的地址，未匹配时显示 `IP:--`。软件不判断地址分配方式，不检测探测器可达性，也不强制绑定 SDK 套接字。
 - 复验沿用上节构建及测试命令，将 `out` 改为 `$root/build/stage3.1.1`。主窗口测试以模拟网卡快照替代系统枚举，编译正式校验代码。
+
+## 阶段 3.2 回调和生命周期验证
+
+沿用阶段 3.1 的独立构建命令，将 `out` 改为 `$root/build/stage3.2`，在套件列表末尾追加 `pzmlifecycle`。主程序只构建。两个控制器测试需要回环监听权限。
+
+- `pzmapi` 只对真实库做动态加载、符号解析和卸载。
+- `pzmlifecycle` 编译正式 `pzm_fpd.cpp`，qmake 在构建目录生成 `libMockComApi.so`，测试只指定该模拟库的绝对路径。网卡检查和模板目录创建由替身隔离。使用 Linux `RTLD_NOLOAD` 验证库驻留状态，清理失败场景在独立子进程内运行。
+
+在仓库根目录进行 UBSan 陷阱模式复测，关闭 vptr 检查：
+
+```bash
+(
+  set -e
+  root="$PWD"
+  mkdir -p build/stage3.2/pzmlifecycle-ubsan
+  cd build/stage3.2/pzmlifecycle-ubsan
+  "$HOME/Qt/5.15.2/gcc_64/bin/qmake" "$root/tests/pzmlifecycle/pzmlifecycle.pro" \
+    -spec linux-g++ CONFIG+=debug \
+    'QMAKE_CXXFLAGS+=-fsanitize=undefined -fno-sanitize=vptr -fsanitize-undefined-trap-on-error'
+  make -j4
+  timeout 45 ./tst_pzmlifecycle
+)
+```

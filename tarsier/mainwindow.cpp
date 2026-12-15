@@ -333,7 +333,12 @@ MainWindow::~MainWindow()
     detachFrameInbox();
     controller->disconnect(this);
     if (pzm_fpd_handler)
+    {
+        // 保留图像接收者直到在途回调排空，已分离的收件箱只释放缓冲。
+        if (pzm_fpd_handler->library_loaded())
+            pzm_fpd_handler->disconnect_from_fpd(m_curr_fpd_model);
         pzm_fpd_handler->disconnect(this);
+    }
     delete controller;
     delete pzm_fpd_handler;
     delete showImg;
@@ -611,12 +616,18 @@ bool MainWindow::ConnectionFPD()
                 if (attempt == connectionAttempt)
                     on_pzm_fpd_comm_sig(evt, sn, text);
             }, Qt::QueuedConnection);
+    connect(pzm_fpd_handler, &CPZM_Fpd::pzm_fpd_batt_level_sig, this,
+            [this, attempt](int remain, int full) {
+                if (attempt == connectionAttempt)
+                    on_pzm_fpd_fpd_batt_level_sig(remain, full);
+            }, Qt::QueuedConnection);
     const bool started = pzm_fpd_handler->connect_to_fpd(m_curr_fpd_model, cfg.fpd_conn_media);
     refresh_ip_addr();
     if (!started)
     {
         ++connectionAttempt;
         disconnect(pzm_fpd_handler, &CPZM_Fpd::pzm_fpd_comm_sig, this, nullptr);
+        disconnect(pzm_fpd_handler, &CPZM_Fpd::pzm_fpd_batt_level_sig, this, nullptr);
         return false;
     }
 
@@ -959,7 +970,10 @@ void MainWindow::disconnect_works()
     ++connectionAttempt;
     onFpdConnectStateChanged(Disconnecting);
     if (pzm_fpd_handler)
+    {
         disconnect(pzm_fpd_handler, &CPZM_Fpd::pzm_fpd_comm_sig, this, nullptr);
+        disconnect(pzm_fpd_handler, &CPZM_Fpd::pzm_fpd_batt_level_sig, this, nullptr);
+    }
     if (!pzm_fpd_handler || !pzm_fpd_handler->disconnect_from_fpd(m_curr_fpd_model))
     {
         // SDK 即使报告关闭失败也可能已卸载，禁止再次调用或切换型号。
@@ -983,7 +997,8 @@ void MainWindow::on_connect_clicked()
     {
         onFpdConnectStateChanged(Connecting);
         if (!ConnectionFPD())
-            onFpdConnectStateChanged(Disconnected);
+            onFpdConnectStateChanged(pzm_fpd_handler && !pzm_fpd_handler->pzm_fpd_obj_init_ok()
+                                     ? ConnectError : Disconnected);
     }
 }
 
@@ -1643,8 +1658,6 @@ bool MainWindow::update_fpd_handler_on_new_model(fpd_model_info_t* model)
                 target->receiveFrame(tag, data, w, h, bits);
             }, Qt::QueuedConnection);
         }, Qt::DirectConnection);
-        connect(next, &CPZM_Fpd::pzm_fpd_batt_level_sig,
-                this, &MainWindow::on_pzm_fpd_fpd_batt_level_sig, Qt::QueuedConnection);
     }
 
     detachFrameInbox();

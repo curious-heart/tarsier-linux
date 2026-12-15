@@ -2,41 +2,74 @@
 #include "logger.h"
 
 #include <QDir>
-#include <QDateTime>
-#include <QHostAddress>
+#include <QMutex>
+#include <QWaitCondition>
+#include <limits>
+#include <memory>
+#include <new>
 
-static CPZM_Fpd* sg_curr_pzm_fpd_obj = nullptr;
-static TFPStat sg_tFPStat;
-static const char* sg_PZM_status_str_map[] =
+namespace {
+// NetCom 回调不携带用户上下文，同一进程只允许一个实例持有 SDK。
+// 生命周期操作在对象所属线程执行。锁只保护入口和计数，调用 SDK 时不持锁。
+struct CallbackGate
 {
-"STATUS_NULL",//#define STATUS_NULL           (CHAR)0
-"STATUS_IDLE",//#define STATUS_IDLE           (CHAR)0x01
-"STATUS_HST",//#define STATUS_HST            (CHAR)0x02
-"STATUS_AED1",//#define STATUS_AED1           (CHAR)0x03
-"STATUS_AED2",//#define STATUS_AED2           (CHAR)0x04
-"STATUS_RECOVER",//#define STATUS_RECOVER		  (CHAR)0x05
-"STATUS_OLAED1",//#define STATUS_OLAED1		  (CHAR)0x06
-"STATUS_OLAED2",//#define STATUS_OLAED2		  (CHAR)0x07
-"STATUS_CBCT",//#define STATUS_CBCT           (CHAR)0x08
-"STATUS_DST",//#define STATUS_DST		      (CHAR)0x09
+    QMutex mutex;
+    QWaitCondition drained;
+    CPZM_Fpd *owner = nullptr;
+    bool accepting = false;
+    bool blocked = false;
+    int active = 0;
 };
 
-CPZM_Fpd::CPZM_Fpd(QObject *parent, fpd_model_info_t* model, ip_intf_type_t intf)
-    : QObject(parent)
-{
-    QString err_str;
-    m_model_info = model;
+CallbackGate gate;
+thread_local int callbackDepth = 0;
 
-    m_api_lib = new QLibrary();
-    if(!m_api_lib)
+class Callback
+{
+    Q_DISABLE_COPY(Callback)
+public:
+    Callback()
     {
-        err_str = "PZM: new QLibrary fail!!!";
-        DIY_LOG(LOG_ERROR, err_str);
-        m_obj_init_ok = false;
-        return;
+        QMutexLocker lock(&gate.mutex);
+        if (gate.accepting)
+        {
+            target = gate.owner;
+            ++gate.active;
+            ++callbackDepth;
+        }
     }
+    ~Callback()
+    {
+        if (!target)
+            return;
+        QMutexLocker lock(&gate.mutex);
+        --callbackDepth;
+        if (--gate.active == 0)
+            gate.drained.wakeAll();
+    }
+    CPZM_Fpd *target = nullptr;
+};
+
+const char *statusName(int status)
+{
+    static const char *const names[] = {
+        "STATUS_NULL", "STATUS_IDLE", "STATUS_HST", "STATUS_AED1", "STATUS_AED2",
+        "STATUS_RECOVER", "STATUS_OLAED1", "STATUS_OLAED2", "STATUS_CBCT",
+        "STATUS_DST", "STATUS_CBCT2"
+    };
+    return status >= 0 && status < int(ARRAY_COUNT(names)) ? names[status] : "UNKNOWN";
+}
+}
+
+CPZM_Fpd::CPZM_Fpd(QObject *parent, fpd_model_info_t* model, ip_intf_type_t intf)
+    : QObject(parent), m_obj_init_ok(true), m_api_lib(new QLibrary(this)), m_model_info(model)
+{
     Q_UNUSED(intf)
-    m_obj_init_ok = true;
+}
+
+CPZM_Fpd::~CPZM_Fpd()
+{
+    disconnect_from_fpd(m_model_info);
 }
 
 bool CPZM_Fpd::load_library()
@@ -56,63 +89,6 @@ bool CPZM_Fpd::load_library()
     }
     m_lib_loaded = true;
     return true;
-}
-
-bool CPZM_Fpd::unload_library()
-{
-    bool ret = true;
-    if(m_api_lib && m_api_lib->isLoaded())
-    {
-        if(m_api_lib->unload())
-        {
-            DIY_LOG(LOG_INFO, QString("PZM: Unload library %1 success.").arg(m_model_info->api_lib_pfn));
-        }
-        else
-        {
-            DIY_LOG(LOG_ERROR, QString("PZM: Unload library %1 failed: %2").arg(m_model_info->api_lib_pfn, m_api_lib->errorString()));
-            ret = false;
-        }
-    }
-    else
-    {
-        DIY_LOG(LOG_WARN, "PZM: Try to unload library, but library is not loaded");
-    }
-    m_lib_loaded = false;
-
-    return ret;
-}
-
-CPZM_Fpd::~CPZM_Fpd()
-{
-    if(m_com_opened)
-    {
-        {
-            TComFpList fpl;
-            fpl.ncount = 0;
-            m_api.fn_COM_List(&fpl);
-            DIY_LOG(LOG_INFO, QString("PZM: the following fpd is connected, now disconnect from it/them:"));
-            QString info_str = "";
-            for(int idx = 0; idx < fpl.ncount; idx++)
-            {
-                QHostAddress haddr(fpl.tFpNode[idx].FPIP);
-                fpl.tFpNode[idx].FPPsn[PZM_SN_LEN - 1] = '\0';
-                info_str = QString("SN: %1, IP: %2, connect: %3, open: %4")
-                           .arg(fpl.tFpNode[idx].FPPsn, haddr.toString())
-                           .arg(fpl.tFpNode[idx].connect).arg(fpl.tFpNode[idx].opened);
-            }
-            DIY_LOG(LOG_INFO, info_str);
-
-        }
-        disconnect_from_fpd(m_model_info);
-        m_com_opened = false;
-    }
-
-    delete m_api_lib;
-    m_api_lib = nullptr;
-    m_obj_init_ok = false;
-
-    sg_curr_pzm_fpd_obj = nullptr;
-    m_tpl_file_ready = false;
 }
 
 bool CPZM_Fpd::pzm_fpd_obj_init_ok()
@@ -147,262 +123,152 @@ bool CPZM_Fpd::reg_pzm_callbacks()
     REGISTER_EVT_CALL_BACK(EVENT_LINKDOWN, FuncBreakCallBack, "FuncBreakCallBack");
     REGISTER_EVT_CALL_BACK(EVENT_LINKDOWNEX, FuncBreakexCallBack, "FuncBreakexCallBack");
     REGISTER_EVT_CALL_BACK(EVENT_HEARTBEAT, FuncHeartBeatCallBack, "FuncHeartBeatCallBack");
-    //REGISTER_EVT_CALL_BACK(EVENT_HEARTBEATEX, FuncHeartBeatexCallBack, "FuncHeartBeatexCallBack");
     REGISTER_EVT_CALL_BACK(EVENT_IMAGEVALID, FuncImageCallBack, "FuncImageCallBack");
     REGISTER_EVT_CALL_BACK(EVENT_CMDEND, FuncCmdEndCallBack, "FuncCmdEndCallBack");
     REGISTER_EVT_CALL_BACK(EVENT_AED_A1, FuncAEDAxCallBack, "FuncAEDAxCallBack");
     REGISTER_EVT_CALL_BACK(EVENT_AED_A2, FuncAEDAxCallBack, "FuncAEDAxCallBack");
 
-
-
     return true;
-
-    /*
-    COM_RegisterEvCallBack(EVENT_LINKUPEX, FuncLinkexCallBack);
-    COM_RegisterEvCallBack(EVENT_LINKDOWNEX, FuncBreakexCallBack);
-    COM_RegisterEvCallBack(EVENT_HEARTBEATEX, FuncHeartBeatexCallBack);
-    COM_RegisterEvCallBack(EVENT_LINKUP, FuncLinkCallBack);
-    COM_RegisterEvCallBack(EVENT_LINKDOWN, FuncBreakCallBack);
-    COM_RegisterEvCallBack(EVENT_IMAGEVALID, FuncImageCallBack);
-    COM_RegisterEvCallBack(EVENT_HEARTBEAT, FuncHeartBeatCallBack);
-    COM_RegisterEvCallBack(EVENT_READY, FuncReadyCallBack);
-    COM_RegisterEvCallBack(EVENT_EXPOSE, FuncExposeCallBack);
-    */
-
-    //ret = COM_Init();
-
-    //COM_SetCalibMode(IMG_CALIB_GAIN | IMG_CALIB_DEFECT);
 }
 #undef REGISTER_EVT_CALL_BACK
-/*----------------------------------------------------------------------------*/
-//Callback functions
-#define PZM_HANDLER_NOT_EXIST()\
-    else\
-    {\
-        DIY_LOG(LOG_ERROR, "PZM: handler object does not exist.");\
-        return FALSE;\
-    }\
 
-BOOL CPZM_Fpd::FuncLinkCallBack(INT16 nEvent)
-{/*EVENT_LINKUP*/
-    DIY_LOG(LOG_INFO, QString("PZM: FuncLinkCallBack(%1)").arg((int)nEvent));
-    if(sg_curr_pzm_fpd_obj)
-    {
-        CHAR sn_buf[PZM_SN_LEN + 1];
-        sg_curr_pzm_fpd_obj->m_api.fn_COM_GetFPsn(sn_buf);
-        sn_buf[PZM_SN_LEN] = '\0';
-        sg_curr_pzm_fpd_obj->m_cur_fpd_sn = QString(sn_buf);
+BOOL CPZM_Fpd::FuncLinkCallBack(INT16)
+{
+    Callback cb;
+    auto *self = cb.target;
+    if (!self)
+        return FALSE;
+    CHAR sn[PZM_SN_LEN + 1] = {};
+    if (!self->m_api.fn_COM_GetFPsn(sn))
+        return FALSE;
+    sn[PZM_SN_LEN] = 0;
+    const QString serial = QString::fromLatin1(sn);
+    if (serial.isEmpty() || serial.contains('/') || serial == "." || serial == "..")
+        return FALSE;
 
-        DIY_LOG(LOG_INFO, QString("PZM: connected, curr sn: %1").arg(sn_buf));
-        emit sg_curr_pzm_fpd_obj->pzm_fpd_comm_sig(EVENT_LINKUP, 0, sn_buf);
-
-        sg_curr_pzm_fpd_obj->install_tpl();
-
-        return TRUE;
-    }
-    PZM_HANDLER_NOT_EXIST();
+    emit self->pzm_fpd_comm_sig(EVENT_LINKUP, 0, serial);
+    self->install_tpl(serial);
+    return TRUE;
 }
 
-BOOL CPZM_Fpd::FuncLinkexCallBack(INT16 npara)
-{/*EVENT_LINKUPEX*/
-    DIY_LOG(LOG_INFO, QString("PZM: FuncLinkexCallBack(%1)").arg((int)npara));
-    if(sg_curr_pzm_fpd_obj)
-    {
-        CHAR sn_buf[PZM_SN_LEN + 1];
-        sg_curr_pzm_fpd_obj->m_api.fn_COM_GetFPsnEx(npara, sn_buf);
-        sn_buf[PZM_SN_LEN] = '\0';
-        DIY_LOG(LOG_INFO, QString("PZM: connected sn: %1: %2").arg((int)npara).arg(sn_buf));
-        emit sg_curr_pzm_fpd_obj->pzm_fpd_comm_sig(EVENT_LINKUPEX, npara, QString(sn_buf));
-
-        return TRUE;
-    }
-    PZM_HANDLER_NOT_EXIST();
+BOOL CPZM_Fpd::FuncLinkexCallBack(INT16 index)
+{
+    Callback cb;
+    if (!cb.target || index < 0 || index > std::numeric_limits<INT8>::max())
+        return FALSE;
+    CHAR sn[PZM_SN_LEN + 1] = {};
+    if (!cb.target->m_api.fn_COM_GetFPsnEx(INT8(index), sn))
+        return FALSE;
+    sn[PZM_SN_LEN] = 0;
+    emit cb.target->pzm_fpd_comm_sig(EVENT_LINKUPEX, index, QString::fromLatin1(sn));
+    return TRUE;
 }
 
-BOOL CPZM_Fpd::FuncBreakCallBack(INT16 npara)
-{/*EVENT_LINKDOWN*/
-    DIY_LOG(LOG_INFO, QString("PZM: FuncBreakCallBack(%1)").arg(npara));
-    if(sg_curr_pzm_fpd_obj)
-    {
-        CHAR sn_buf[PZM_SN_LEN + 1];
-        sg_curr_pzm_fpd_obj->m_api.fn_COM_GetFPsnEx(npara, sn_buf);
-        sn_buf[PZM_SN_LEN] = '\0';
-        DIY_LOG(LOG_INFO, QString("PZM: broken sn: %1: %2").arg(npara).arg(sn_buf));
-        emit sg_curr_pzm_fpd_obj->pzm_fpd_comm_sig(EVENT_LINKUP, npara, QString(sn_buf));
-        return TRUE;
-    }
-    PZM_HANDLER_NOT_EXIST();
+BOOL CPZM_Fpd::FuncBreakCallBack(INT16 parameter)
+{
+    Callback cb;
+    if (!cb.target)
+        return FALSE;
+    // 断线后不依赖 SDK 仍能读取序列号。
+    emit cb.target->pzm_fpd_comm_sig(EVENT_LINKDOWN, parameter);
+    return TRUE;
 }
 
-BOOL CPZM_Fpd::FuncBreakexCallBack(INT16 npara)
-{/*EVENT_LINKDOWNEX*/
-    //This is "link broken down" event, not "closed" event. When normal close, this event is not released.
-
-    DIY_LOG(LOG_INFO, QString("PZM: FuncBreakexCallBack(%1)").arg(npara));
-    if(sg_curr_pzm_fpd_obj)
-    {
-        CHAR sn_buf[PZM_SN_LEN + 1];
-        sg_curr_pzm_fpd_obj->m_api.fn_COM_GetFPsnEx(npara, sn_buf);
-        sn_buf[PZM_SN_LEN] = '\0';
-        DIY_LOG(LOG_INFO, QString("PZM: broken sn: %1: %2").arg(npara).arg(sn_buf));
-        emit sg_curr_pzm_fpd_obj->pzm_fpd_comm_sig(EVENT_LINKUPEX, npara, QString(sn_buf));
-        return TRUE;
-    }
-    PZM_HANDLER_NOT_EXIST();
+BOOL CPZM_Fpd::FuncBreakexCallBack(INT16 index)
+{
+    Callback cb;
+    if (!cb.target)
+        return FALSE;
+    emit cb.target->pzm_fpd_comm_sig(EVENT_LINKDOWNEX, index);
+    return TRUE;
 }
 
-BOOL CPZM_Fpd::FuncHeartBeatCallBack(INT16 nEvent)
-{/*EVENT_HEARTBEAT*/
-     //from the doc, this cb is called every 500ms. But it seems not very accurate...
-    static const int PZM_HB_INTERMAL = 2 * 5 * 10;
-    static const int PZM_HB_INI_PERIOD = 2 * 5; //At start, use a shorter timer to do something, e.g. fpl set.
-    static int hb_int_cnt = 0;
-    static bool first_beat = true, ini_period = true;
-
-    /*on first beat, fresh fpd status, e.g. battery level.*/
-    if(first_beat)
+BOOL CPZM_Fpd::FuncHeartBeatCallBack(INT16)
+{
+    Callback cb;
+    auto *self = cb.target;
+    if (!self)
+        return FALSE;
+    QString pending;
     {
-        DIY_LOG(LOG_INFO, "First heart beat!");
-        hb_int_cnt = 0;
-        first_beat = false;
-    }
-    else if(ini_period)
-    {
-        if(hb_int_cnt < PZM_HB_INI_PERIOD)
+        QMutexLocker lock(&self->m_statusMutex);
+        if (self->m_beatsUntilRefresh > 0)
         {
-            ++hb_int_cnt;
+            --self->m_beatsUntilRefresh;
             return TRUE;
         }
-        hb_int_cnt = 0;
-        ini_period = false;
-    }
-    else
-    {
-        if(hb_int_cnt < PZM_HB_INTERMAL)
-        {
-            ++hb_int_cnt;
-            return TRUE;
-        }
-        hb_int_cnt = 0;
+        self->m_beatsUntilRefresh = self->m_firstBeat ? 10 : 100;
+        self->m_firstBeat = false;
+        pending = self->m_pendingTemplate;
     }
 
-    DIY_LOG(LOG_INFO, QString("PZM: FuncHeartBeatCallBack(%1)").arg((int)nEvent));
-    if(sg_curr_pzm_fpd_obj)
-    {
-        CHAR fp_curr_status;
-        BOOL api_ret;
-        memset(&sg_tFPStat, 0, sizeof(sg_tFPStat));
-        api_ret = sg_curr_pzm_fpd_obj->m_api.fn_COM_GetFPStatus(&sg_tFPStat);
-        if(!api_ret)
-        {
-            DIY_LOG(LOG_ERROR, "PZM: Get FPStatus error.");
-        }
-
-        fp_curr_status = sg_curr_pzm_fpd_obj->m_api.fn_COM_GetFPCurStatus();
-        DIY_LOG(LOG_INFO, QString("PZM: heart break, current status: %1:%2")
-                .arg((int)fp_curr_status).arg(sg_PZM_status_str_map[(int)fp_curr_status]));
-
-        /*processing........*/
-        /*read battery and send to main to refresh ui.*/
-        DIY_LOG(LOG_INFO, "PZM: Get fpd battery level...");
-        int b_remain = 0, b_full = 0;
-        sg_curr_pzm_fpd_obj->pzm_get_fpd_batt(&b_remain, &b_full);
-        emit sg_curr_pzm_fpd_obj->pzm_fpd_batt_level_sig(b_remain, b_full);
-
-        /*check if tpl file exists.*/
-        if(!sg_curr_pzm_fpd_obj->m_tpl_file_ready)
-        {
-           sg_curr_pzm_fpd_obj->check_and_set_tpl();
-        }
-
-        return TRUE;
-    }
-    PZM_HANDLER_NOT_EXIST();
+    TFPStat stat = {};
+    if (!self->m_api.fn_COM_GetFPStatus(&stat))
+        DIY_LOG(LOG_ERROR, "PZM: Get FPStatus error.");
+    const int status = self->m_api.fn_COM_GetFPCurStatus();
+    DIY_LOG(LOG_INFO, QString("PZM: heartbeat %1:%2").arg(status).arg(statusName(status)));
+    int remain = 0, full = 0;
+    if (self->readBattery(&remain, &full))
+        emit self->pzm_fpd_batt_level_sig(remain, full);
+    if (!pending.isEmpty())
+        self->check_and_set_tpl(pending);
+    return TRUE;
 }
 
-BOOL CPZM_Fpd::FuncHeartBeatexCallBack(INT16 npara)
-{/*EVENT_HEARTBEATEX*/
-    DIY_LOG(LOG_INFO, QString("PZM: FuncHeartBeatexCallBack(%1)").arg(npara));
-    if(sg_curr_pzm_fpd_obj)
-    {
-        return TRUE;
-    }
-    PZM_HANDLER_NOT_EXIST();
+BOOL CPZM_Fpd::FuncHeartBeatexCallBack(INT16)
+{
+    Callback cb;
+    return cb.target != nullptr;
 }
 
-#define PX_BITS_TO_BYTES(p) (((p)%8)==0 ? ((p)/8) : (((p)-((p)%8)/8) + 1));
-
-BOOL CPZM_Fpd::FuncImageCallBack(INT16 nEvent)
-{/*EVENT_IMAGEVALID*/
-    DIY_LOG(LOG_INFO, QString("PZM: FuncImageCallBack(%1)").arg((int)nEvent));
-    if(sg_curr_pzm_fpd_obj)
+BOOL CPZM_Fpd::FuncImageCallBack(INT16)
+{
+    Callback cb;
+    auto *self = cb.target;
+    if (!self)
+        return FALSE;
+    TImageMode mode = {};
+    if (!self->m_api.fn_COM_GetImageMode(&mode))
     {
-        BOOL api_ret;
-        TImageMode tImageMode;
-        api_ret = sg_curr_pzm_fpd_obj->m_api.fn_COM_GetImageMode(&tImageMode);
-        if(!api_ret)
-        {
-            DIY_LOG(LOG_ERROR, "PZM: get Image mode error");
-            return FALSE;
-        }
-
-        int img_w = tImageMode.usCol; // sg_curr_pzm_fpd_obj->m_model_info->img_info.w;
-        int img_h = tImageMode.usRow; //sg_curr_pzm_fpd_obj->m_model_info->img_info.h;
-        int img_px_bytes = PX_BITS_TO_BYTES(tImageMode.usPix); //PX_BITS_TO_BYTES(sg_curr_pzm_fpd_obj->m_model_info->img_info.bits);
-        DIY_LOG(LOG_INFO,
-                QString("PZM: get image mode: w: %1, h: %2, px_bytes: %3; type: %4")
-                .arg(img_w).arg(img_h).arg(img_px_bytes).arg(tImageMode.usType));
-
-        qint64 img_size = img_w * img_h * img_px_bytes;
-        CHAR* img_buf = new CHAR[img_size];
-        if(!img_buf)
-        {
-            DIY_LOG(LOG_ERROR, "PZM: allocate memory for image fail!");
-            return FALSE;
-        }
-        api_ret = sg_curr_pzm_fpd_obj->m_api.fn_COM_GetImage(img_buf);
-        if(!api_ret)
-        {
-            DIY_LOG(LOG_ERROR, "PZM GetImage error.");
-            delete []img_buf;
-            return FALSE;
-        }
-        DIY_LOG(LOG_INFO, "PZM: Get Image sucess.");
-        sg_curr_pzm_fpd_obj->m_api.fn_COM_Stop();
-
-        /*
-         * NOTE: img_buf is to be delete by the slot.
-        */
-        emit sg_curr_pzm_fpd_obj->pzm_fpd_img_received_sig(img_buf, img_w, img_h, img_px_bytes * 8);
-
-        return TRUE;
+        DIY_LOG(LOG_ERROR, "PZM: GetImageMode failed.");
+        return FALSE;
     }
-    PZM_HANDLER_NOT_EXIST();
+    const int w = mode.usCol, h = mode.usRow, bits = mode.usPix;
+    const int maxSide = IMG_PIX_NORM_17I_43CM_L2;
+    // 仅接受两款探测器范围内的紧密排列 8/16 位容器。SDK 不提供目标缓冲长度参数。
+    if (w <= 0 || h <= 0 || w > maxSide || h > maxSide || (bits != 8 && bits != 16))
+    {
+        DIY_LOG(LOG_ERROR, QString("PZM: unsupported image %1x%2, %3 bits").arg(w).arg(h).arg(bits));
+        return FALSE;
+    }
+    const qint64 bytes = qint64(w) * h * (bits / 8);
+    std::unique_ptr<CHAR[]> pixels(new (std::nothrow) CHAR[bytes]());
+    if (!pixels || !self->m_api.fn_COM_GetImage(pixels.get()))
+    {
+        DIY_LOG(LOG_ERROR, "PZM: image allocation or GetImage failed.");
+        return FALSE;
+    }
+    if (!self->m_api.fn_COM_Stop())
+        DIY_LOG(LOG_WARN, "PZM: COM_Stop failed.");
+    // 主窗口的唯一直接接收者接管内存，断开信号前必须先排空回调。
+    if (self->receivers(SIGNAL(pzm_fpd_img_received_sig(CHAR*,int,int,int))) != 1)
+        return FALSE;
+    emit self->pzm_fpd_img_received_sig(pixels.release(), w, h, bits);
+    return TRUE;
 }
 
-BOOL CPZM_Fpd::FuncCmdEndCallBack(INT16 cmd)
-{/*EVENT_CMDEND*/
-    DIY_LOG(LOG_INFO, QString("PZM: FuncCmdEndCallBack(%1)").arg((int)cmd));
-    if(sg_curr_pzm_fpd_obj)
-    {
-        return TRUE;
-    }
-    PZM_HANDLER_NOT_EXIST();
+BOOL CPZM_Fpd::FuncCmdEndCallBack(INT16)
+{
+    Callback cb;
+    return cb.target != nullptr;
 }
 
-BOOL CPZM_Fpd::FuncAEDAxCallBack(INT16 nEvent)
-{/*EVENT_AED_A1*/
-    QString e_str = (EVENT_AED_A1 == nEvent) ? "EVENT_AED_A1" : "EVENT_AED_A2";
-    DIY_LOG(LOG_INFO, QString("event: %1, %2").arg(nEvent).arg(e_str));
-    if(sg_curr_pzm_fpd_obj)
-    {
-        return TRUE;
-    }
-    PZM_HANDLER_NOT_EXIST();
+BOOL CPZM_Fpd::FuncAEDAxCallBack(INT16)
+{
+    Callback cb;
+    return cb.target != nullptr;
 }
-#undef PZM_HANDLER_NOT_EXIST
 
-/*----------------------------------------------------------------------------*/
 bool CPZM_Fpd::set_cali_mode()
 {
     static const CHAR def_cali_mode = (CHAR)(IMG_CALIB_OFFSET | IMG_CALIB_GAIN | IMG_CALIB_DEFECT);
@@ -423,264 +289,148 @@ bool CPZM_Fpd::set_cali_mode()
     return true;
 }
 
-bool CPZM_Fpd::fpl_file_exists()
+void CPZM_Fpd::check_and_set_tpl(const QString &directory)
 {
-    static const char* pzm_tpl_file_name[]
+    if (!QFile::exists(directory + "/gain.tpl"))
+        return;
+    if (!m_api.fn_COM_SetAllTpl())
     {
-        "gain.tpl",
-    };
-
-    QString pzm_tpl_pth = m_tpl_path + "/" + m_cur_fpd_sn;
-    QFile fpl_qfile;
-    bool fpl_exists = false;
-    for(quint64 i = 0; i < ARRAY_COUNT(pzm_tpl_file_name); ++i)
-    {
-        /* We're not very clear about the tpl file... So currently, if there is any tpl file
-         * existing, we think it works fine.
-         * In future, if more knowledge are mastered, this part
-         * of code may need updating...
-        */
-        fpl_qfile.setFileName(pzm_tpl_pth + "/" + QString(pzm_tpl_file_name[i]));
-        if(!fpl_qfile.exists())
-        {
-            DIY_LOG(LOG_INFO, QString("PZM: %1 does not exist.").arg(fpl_qfile.fileName()));
-        }
-        else
-        {
-            fpl_exists = true;
-        }
+        DIY_LOG(LOG_WARN, "PZM: COM_SetAllTpl failed.");
+        return;
     }
-    return fpl_exists;
+    QMutexLocker lock(&m_statusMutex);
+    if (m_pendingTemplate == directory)
+        m_pendingTemplate.clear();
 }
 
-void CPZM_Fpd::check_and_set_tpl()
+void CPZM_Fpd::install_tpl(const QString &serial)
 {
-    BOOL api_ret;
-    if(fpl_file_exists())
+    QString directory = m_tpl_path + "/" + serial;
     {
-        DIY_LOG(LOG_INFO, "PZM: fpl file ready, now set it.");
-        m_tpl_file_ready = true;
-        api_ret = m_api.fn_COM_SetAllTpl();
-        if(api_ret)
-        {
-            DIY_LOG(LOG_INFO, "PZM: COM_SetAllTpl ok.");
-        }
-        else
-        {
-            DIY_LOG(LOG_INFO, "PZM: COM_SetAllTpl error.");
-        }
+        QMutexLocker lock(&m_statusMutex);
+        m_pendingTemplate.clear();
     }
-    else
+    if (!mkpth_if_not_exists(directory) || QFile::exists(directory + "/gain.tpl"))
+        return;
+    QByteArray path = directory.toUtf8();
+    if (!m_api.fn_COM_DownLoadFPZMTpl(FP_TPL_1x1, path.data()))
+        DIY_LOG(LOG_WARN, "PZM: COM_DownLoadFPZMTpl failed.");
+    // 异步下载，心跳继续检查尚未就绪的模板。
     {
-        m_tpl_file_ready = false;
-        DIY_LOG(LOG_INFO, "PZM: fpl file not ready yet... we'll check in next "
-                          "heartbeat cycle.");
+        QMutexLocker lock(&m_statusMutex);
+        m_pendingTemplate = directory;
     }
+    check_and_set_tpl(directory);
 }
 
-bool CPZM_Fpd::install_tpl()
-{
-    BOOL api_ret;
-    bool fpl_exists;
-    QString pzm_tpl_pth = m_tpl_path + "/" + m_cur_fpd_sn;
-    if(!mkpth_if_not_exists(pzm_tpl_pth))
-    {
-        DIY_LOG(LOG_ERROR, QString("PZM: make tpl path error: %1").arg(pzm_tpl_pth));
-    }
-    else
-    {
-        fpl_exists = fpl_file_exists();
-        if(!fpl_exists)
-        {
-            QByteArray ba = pzm_tpl_pth.toUtf8();
-            DIY_LOG(LOG_INFO, QString("PZM: fpl file does not exist,"
-                                      " now begin to download tpl to: %1").arg(ba.data()));
-
-            api_ret = m_api.fn_COM_DownLoadFPZMTpl(FP_TPL_1x1, ba.data());
-            if(api_ret)
-            {
-                DIY_LOG(LOG_INFO, "PZM: COM_DownLoadFPZMTpl ok.");
-                /* Download fpl take several seconds, and COM_DownLoadFPZMTpl is
-                 * an asynchronization funciton. So, even if it returns true, the
-                 * downloading process may still in progress. So we need to check
-                 * if the file exists, and if not, try in every heartbeat cycle.
-                */
-                check_and_set_tpl();
-            }
-            else
-            {
-                DIY_LOG(LOG_INFO, "PZM: COM_DownLoadFPZMTpl error.");
-            }
-        }
-        else
-        {
-            /*
-             * If fpl file exists before connection, SDK has already set it before
-             * here, so we need not set it again.
-             */
-            m_tpl_file_ready = true;
-            DIY_LOG(LOG_INFO, "PZM: there is fpl file existing, just use it.");
-        }
-    }
-
-    return true;
-}
-/*----------------------------------------------------------------------------*/
-//exposed hanlers.
 bool CPZM_Fpd::connect_to_fpd(fpd_model_info_t* model, ip_intf_type_t intf)
 {
-    m_model_info = model;
-    if(!m_model_info)
-    {
-        DIY_LOG(LOG_ERROR, "PZM: fpd model pointer can't be null.");
+    if (!model || m_lib_loaded || !m_obj_init_ok)
         return false;
-    }
-
+    m_model_info = model;
     if (!checkNetwork(intf))
         return false;
-
-    if(!load_library())
     {
+        QMutexLocker lock(&gate.mutex);
+        if (gate.blocked || gate.owner)
+        {
+            const bool blocked = gate.blocked;
+            lock.unlock();
+            emit fpdErrorOccurred(blocked ? tr("探测器 SDK 未安全退出，请重启程序。")
+                                         : tr("探测器 SDK 已被占用。"));
+            return false;
+        }
+        gate.owner = this;
+    }
+    auto fail = [this, model](const QString &step) {
+        const bool clean = disconnect_from_fpd(model);
+        emit fpdErrorOccurred(clean ? tr("探测器连接失败：%1").arg(step)
+                                    : tr("探测器连接失败：%1，SDK 清理失败，请重启程序。").arg(step));
         return false;
-    }
-    DIY_LOG(LOG_INFO, QString("PZM: Load library %1 success.").arg(model->api_lib_pfn));
+    };
+    if (!load_library())
+        return fail(tr("加载 SDK"));
+    if (!resolve_lib_functions())
+        return fail(tr("解析 SDK 接口"));
+    if (!reg_pzm_callbacks())
+        return fail(tr("注册 SDK 回调"));
 
-    if(!resolve_lib_functions())
-    {
-        unload_library();
-        return false;
-    }
-    DIY_LOG(LOG_INFO, "PZM: Resolve api functions success.");
+    const QDir root = QDir::current();
+    QByteArray config = root.absoluteFilePath(model->cfg_file_pth).toUtf8();
+    if (!m_api.fn_COM_SetCfgFilePath(config.data()))
+        return fail("COM_SetCfgFilePath");
+    QByteArray log = root.absoluteFilePath(model->log_file_pth).toUtf8();
+    if (!m_api.fn_COM_LogPathSet(log.data()))
+        DIY_LOG(LOG_WARN, "PZM: COM_LogPathSet failed.");
+    m_tpl_path = root.absoluteFilePath(model->tpl_file_pth);
+    QByteArray tpl = m_tpl_path.toUtf8();
+    if (!m_api.fn_COM_TplPathSet(tpl.data()))
+        DIY_LOG(LOG_WARN, "PZM: COM_TplPathSet failed.");
+    QByteArray image = root.absoluteFilePath(model->img_file_pth).toUtf8();
+    if (!m_api.fn_COM_ImgPathSet(image.data()))
+        DIY_LOG(LOG_WARN, "PZM: COM_ImgPathSet failed.");
 
-    sg_curr_pzm_fpd_obj = this;
-
-    bool ret;
-    ret = reg_pzm_callbacks();
-    if(!ret)
+    if (!m_api.fn_COM_Init())
+        return fail("COM_Init");
+    m_initialized = true;
     {
-        unload_library();
-        return false;
+        // Open 可能同步发出上线事件。
+        QMutexLocker lock(&gate.mutex);
+        gate.accepting = true;
     }
-    DIY_LOG(LOG_INFO, "PZM: Register callback functions success.");
-
-    BOOL api_ret;
-    QString curr_app_abs_pth = QDir::currentPath();//QCoreApplication::applicationDirPath();
-    QString file_abs_pth = curr_app_abs_pth + "/" + m_model_info->cfg_file_pth;
-    QByteArray ba = file_abs_pth.toUtf8();
-    char * pth = ba.data();
-    api_ret = m_api.fn_COM_SetCfgFilePath(pth);
-    if(!api_ret)
-    {
-        DIY_LOG(LOG_ERROR,
-                QString("PZM: Set cfg file path error: %1")
-                .arg(m_model_info->cfg_file_pth));
-        unload_library();
-        return false;
-    }
-    DIY_LOG(LOG_INFO, QString("PZM: Set cfg file path: %1").arg(QString(pth)));
-
-    file_abs_pth = curr_app_abs_pth + "/" + m_model_info->log_file_pth;
-    ba = file_abs_pth.toUtf8();
-    pth = ba.data();
-    api_ret = m_api.fn_COM_LogPathSet(pth);
-    if(!api_ret)
-    {
-        DIY_LOG(LOG_WARN, QString("PZM: Set log file path error: %1").arg(m_model_info->log_file_pth));
-    }
-    DIY_LOG(LOG_INFO, QString("PZM: Set log file path: %1").arg(QString(pth)));
-
-    file_abs_pth = curr_app_abs_pth + "/" + m_model_info->tpl_file_pth;
-    ba = file_abs_pth.toUtf8();
-    pth = ba.data();
-    api_ret = m_api.fn_COM_TplPathSet(pth);
-    if(!api_ret)
-    {
-        DIY_LOG(LOG_WARN, QString("PZM: Set tpl file path error: %1").arg(m_model_info->tpl_file_pth));
-    }
-    else
-    {
-        DIY_LOG(LOG_INFO, QString("PZM: Set tpl file path: %1").arg(QString(pth)));
-    }
-    m_tpl_path = QString(pth);
-
-    file_abs_pth = curr_app_abs_pth + "/" + m_model_info->img_file_pth;
-    ba = file_abs_pth.toUtf8();
-    pth = ba.data();
-    api_ret = m_api.fn_COM_ImgPathSet(pth);
-    if(!api_ret)
-    {
-        DIY_LOG(LOG_WARN, QString("PZM: Set image file path error: %1").arg(m_model_info->img_file_pth));
-    }
-    DIY_LOG(LOG_INFO, QString("PZM: Set image file path: %1").arg(m_model_info->img_file_pth));
-
-    api_ret = m_api.fn_COM_Init();
-    if(!api_ret)
-    {
-        DIY_LOG(LOG_ERROR, "PZM: COM_Init fails.");
-        unload_library();
-        return false;
-    }
-    api_ret = m_api.fn_COM_Open(nullptr);
-    if(!api_ret)
-    {
-        DIY_LOG(LOG_ERROR, "PZM: COM_Open error!");
-        return false;
-    }
-    DIY_LOG(LOG_INFO, "PZM: fpd opened.");
+    if (!m_api.fn_COM_Open(nullptr))
+        return fail("COM_Open");
     m_com_opened = true;
-
     set_cali_mode();
-    /* Battery level has not been properly initialized on connect until the firs heart beat.
-     * So the battery level values got here are invalid.
-    */
-    /*
-    int b_remain = 0, b_full = 0;
-    pzm_get_fpd_batt(&b_remain, &b_full);
-    emit pzm_fpd_batt_level_sig(b_remain, b_full);
-    */
-
     return true;
 }
 
 bool CPZM_Fpd::disconnect_from_fpd(fpd_model_info_t* /*model*/)
 {
-    BOOL api_ret;
-    bool ret = true;
-    api_ret = m_api.fn_COM_Close();
-    if(!api_ret)
     {
-        DIY_LOG(LOG_ERROR, "PZM: Close failes");
-        //return false;
-        ret = false;
-    }
-    else
-    {
-        DIY_LOG(LOG_INFO, "PZM: Closed.");
+        QMutexLocker lock(&gate.mutex);
+        if (gate.owner != this)
+            return m_obj_init_ok;
+        // 直接接收者不能在回调内同步等待自己退出。
+        if (callbackDepth)
+            return false;
+        gate.accepting = false;
+        while (gate.active)
+            gate.drained.wait(&gate.mutex);
     }
 
+    // Close / Uninit 也可能同步回调。此处入口已关闭，不持有入口锁。
+    const bool closed = !m_com_opened || m_api.fn_COM_Close();
     m_com_opened = false;
-
-    api_ret = m_api.fn_COM_Uninit();
-    if(!api_ret)
+    const bool uninitialized = !m_initialized || m_api.fn_COM_Uninit();
+    m_initialized = false;
+    m_api = PzmApi();
+    bool ok = closed && uninitialized;
+    if (ok && m_lib_loaded)
+        ok = m_api_lib->unload();
+    if (!ok)
     {
-        DIY_LOG(LOG_ERROR, "PZM: Uninit failes");
-        //return false;
-        ret = false;
+        // 厂商线程可能仍在执行，禁止卸载及进程内再次打开。
+        DIY_LOG(LOG_ERROR, QString("PZM: cleanup failed (Close=%1, Uninit=%2), restart required.")
+                .arg(closed).arg(uninitialized));
+        m_obj_init_ok = false;
     }
-    else
+    m_lib_loaded = false;
+    m_pendingTemplate.clear();
+    m_firstBeat = true;
+    m_beatsUntilRefresh = 0;
     {
-        DIY_LOG(LOG_INFO, "PZM: Uninited.");
+        QMutexLocker lock(&gate.mutex);
+        gate.blocked = !ok;
+        gate.owner = nullptr;
     }
-
-    m_tpl_file_ready = false;
-
-    unload_library();
-
-    return ret;
+    return ok;
 }
 
 bool CPZM_Fpd::start_aed_acquiring()
 {
+    if (!m_com_opened)
+        return false;
     CHAR fp_curr_status;
     BOOL api_ret;
 
@@ -704,7 +454,7 @@ bool CPZM_Fpd::start_aed_acquiring()
         {
             DIY_LOG(LOG_ERROR,
                     QString("PZM: AedAcq works only in idle status, but current status is %1:%2.")
-                    .arg((int)fp_curr_status).arg(sg_PZM_status_str_map[(int)fp_curr_status]));
+                    .arg((int)fp_curr_status).arg(statusName(fp_curr_status)));
             ret = false;
         }
         break;
@@ -715,45 +465,17 @@ bool CPZM_Fpd::start_aed_acquiring()
 
 bool CPZM_Fpd::pzm_get_fpd_batt(int *bat_remain, int* bat_full)
 {
-    if(!bat_remain && !bat_full)
-    {
+    return m_com_opened && readBattery(bat_remain, bat_full);
+}
+
+bool CPZM_Fpd::readBattery(int *remain, int *full)
+{
+    TFPStatex state = {};
+    if ((!remain && !full) || !m_api.fn_COM_GetFPStatusP(&state))
         return false;
-    }
-
-    TFPStatex fp_statex;
-    //TFPStat fp_status;
-    if(!m_api.fn_COM_GetFPStatusP(&fp_statex))
-    //if(!m_api.fn_COM_GetFPStatus(&fp_status))
-    {
-        DIY_LOG(LOG_ERROR, "PZM: get battery level fails.");
-        return false;
-    }
-    else
-    {
-        int b1_r, b1_f, b2_r, b2_f;
-        b1_r = fp_statex.tBatInfo1Ex.Remain;
-        b1_f = fp_statex.tBatInfo1Ex.full;
-        b2_r = fp_statex.tBatInfo2Ex.Remain;
-        b2_f = fp_statex.tBatInfo2Ex.full;
-        /*
-        b1_r = fp_status.tBatInfo1.Remain;
-        b1_f = fp_status.tBatInfo1.full;
-        b2_r = fp_status.tBatInfo2.Remain;
-        b2_f = fp_status.tBatInfo2.full;
-        */
-        DIY_LOG(LOG_INFO, "PZM: fpd battery level info:");
-        DIY_LOG(LOG_INFO,
-                QString("b1: remain %1, full %2, cycles %3, sn %4")
-                .arg(b1_r).arg(b1_f)
-                .arg(fp_statex.tBatInfo1Ex.cycles).arg(fp_statex.tBatInfo1Ex.serialNum));
-        DIY_LOG(LOG_INFO,
-                QString("b2: remain %1, full %2, cycles %3, sn %4")
-                .arg(b2_r).arg(b2_f)
-                .arg(fp_statex.tBatInfo2Ex.cycles).arg(fp_statex.tBatInfo2Ex.serialNum));
-
-        if(bat_remain) *bat_remain = b1_r + b2_r;
-        if(bat_full) *bat_full = b1_f + b2_f;
-
-        return true;
-    }
+    if (remain)
+        *remain = state.tBatInfo1Ex.Remain + state.tBatInfo2Ex.Remain;
+    if (full)
+        *full = state.tBatInfo1Ex.full + state.tBatInfo2Ex.full;
+    return true;
 }

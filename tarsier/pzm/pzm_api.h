@@ -18,7 +18,6 @@
     X(COM_GetImageMode) \
     X(COM_ImgPathSet) \
     X(COM_Init) \
-    X(COM_List) \
     X(COM_LogPathSet) \
     X(COM_Open) \
     X(COM_RegisterEvCallBack) \

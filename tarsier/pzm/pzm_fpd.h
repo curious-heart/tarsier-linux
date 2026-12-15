@@ -5,6 +5,7 @@
 #include "pzm_api.h"
 #include "../fpdmodels.h"
 #include <QObject>
+#include <QMutex>
 #include <QLibrary>
 
 #define PZM_SN_LEN (32)
@@ -13,7 +14,7 @@ class CPZM_Fpd: public QObject
 {
     Q_OBJECT
 public:
-    /*model can't be nullptr when constructing.*/
+    // 生命周期和主动调用由对象所属线程串行执行。静态回调可来自 SDK 线程。
     CPZM_Fpd(QObject *parent = nullptr, fpd_model_info_t* model = nullptr,
              ip_intf_type_t intf = IP_INTF_WIFI);
     ~CPZM_Fpd();
@@ -29,7 +30,7 @@ public:
     /*Callback functions*/
     static BOOL FuncLinkCallBack(INT16 nEvent); /*EVENT_LINKUP*/
     static BOOL FuncLinkexCallBack(INT16 npara); /*EVENT_LINKUPEX*/
-    static BOOL FuncBreakCallBack(INT16 npara); /*EVENT_LINKDOWNEX*/
+    static BOOL FuncBreakCallBack(INT16 npara); /*EVENT_LINKDOWN*/
     static BOOL FuncBreakexCallBack(INT16 npara); /*EVENT_LINKDOWNEX*/
     static BOOL FuncHeartBeatCallBack(INT16 nEvent); /*EVENT_HEARTBEAT*/
     static BOOL FuncHeartBeatexCallBack(INT16 nEvent); /*EVENT_HEARTBEATEX*/
@@ -40,25 +41,26 @@ public:
 private:
     bool m_obj_init_ok = false;
     bool checkNetwork(ip_intf_type_t media);
+    bool m_initialized = false;
     bool m_com_opened = false;
     QLibrary *m_api_lib = nullptr;
     bool m_lib_loaded = false;
     fpd_model_info_t* m_model_info = nullptr; //this var is set by parent, so do not delete it here.
     int m_fpd_used_if_idx = -1;
 
-    QString m_cur_fpd_sn;
+    QMutex m_statusMutex;
+    int m_beatsUntilRefresh = 0;
+    bool m_firstBeat = true;
+    QString m_pendingTemplate;
     QString m_tpl_path;
-    bool m_tpl_file_ready = false;
 
-private:
     bool load_library();
-    bool unload_library();
     bool resolve_lib_functions();
     bool reg_pzm_callbacks();
     bool set_cali_mode();
-    bool install_tpl();
-    void check_and_set_tpl();
-    bool fpl_file_exists();
+    void install_tpl(const QString &serial);
+    void check_and_set_tpl(const QString &directory);
+    bool readBattery(int *remain, int *full);
 
 signals:
     void fpdErrorOccurred(QString errorInfo);
