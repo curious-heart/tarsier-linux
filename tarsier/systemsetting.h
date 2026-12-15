@@ -2,7 +2,6 @@
 #define SYSTEMSETTING_H
 
 #include <QDialog>
-#include "fpdmodels.h"
 
 namespace Ui {
 class SystemSetting;
@@ -13,23 +12,13 @@ class SystemSetting : public QDialog
     Q_OBJECT
 
 public:
-    /**fpd_models MUST NOT be nullptr**/
-    explicit SystemSetting(QWidget *parent = nullptr, CFpdModels * fpd_models = nullptr);
+    explicit SystemSetting(QWidget *parent = nullptr);
     ~SystemSetting();
-    QString getSerialPort(int nIndex, bool bValue);
+    bool applySelection() const;
+    static bool interfaceAvailable(const QString &name);
 
-signals:
-    /**
-     * @brief maskWidgetClosed 关闭
-     */
-    void maskWidgetClosed();
-    /**
-     * @brief fpdAndControllerConnect 连接探测器和下位机控制器
-     */
-    void fpdAndControllerConnect();
-
-    /**/
-    void systemSettingAccepted();
+protected:
+    void showEvent(QShowEvent *event) override;
 
 private slots:
     void on_sysOk_clicked();
@@ -37,8 +26,9 @@ private slots:
     void on_sysCancel_clicked();
 
 private:
+    void reloadSettings();
+    void updateAcceptButton();
     Ui::SystemSetting *ui;
-    CFpdModels * m_fpd_models = nullptr; //this is passed from outside, so we do not need to release it.
 };
 
 #endif // SYSTEMSETTING_H

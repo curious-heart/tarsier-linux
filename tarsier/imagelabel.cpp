@@ -328,36 +328,21 @@ void ImageLabel::OnSelectImage()
 
 void ImageLabel::loadImage(QImage img, QString img_sn, bool clear_img, bool invert)
 {
-    PrimImage=img;
-
-    // int max,min;
-    //  getImagePixelsMaxMin(PrimImage,max,min);
-    //  PrimImage=get8BitImage(PrimImage,max,min);
-
-    /*
-    Image=PrimImage.copy();
-    ZoomValue = 1.0;
-    XPtInterval = 0;
-    YPtInterval = 0;
-    contrastRatio = 0;
-    brightRatio = 0;
-    set_def_WWWL();
-    */
-    m_img_loaded = !clear_img;
-    if(clear_img)
+    m_img_loaded = !clear_img && !img.isNull();
+    setMouseTracking(m_img_loaded);
+    if (!m_img_loaded)
     {
-        setMouseTracking(false);
+        PrimImage = QImage();
+        Image = QImage();
+        m_img_sn.clear();
+        Pressed = false;
+        update();
+        return;
     }
-    else
-    {
-        setMouseTracking(true);
-    }
+    PrimImage = img;
     m_img_sn = img_sn;
     display_img_info();
-
     resetImage(invert);
-
-    //update();
     emit imageLoaded();
 }
 //图片放大
@@ -439,7 +424,7 @@ void ImageLabel::setBrightImage(float bright)
  */
 bool ImageLabel::saveImage(QString path)
 {
-    return Image.save(path);
+    return m_img_loaded && !Image.isNull() && Image.save(path);
 }
 
 /**

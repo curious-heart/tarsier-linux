@@ -8,21 +8,18 @@
  * All supported FPD models info.
 */
 
-/*series id corresponds to dll to load, and then the api used.*/
+/* Detector series identifiers. */
 typedef enum
 {
    FPD_SID_NONE = -1,
-   FPD_SID_IRAY_STATIC = 0,
-   FPD_SID_PZM_STATIC
+   FPD_SID_PZM_STATIC = 1
 }fpd_series_id_type_t;
 typedef struct
 {
     int w, h;
     int bits;
 }fpd_image_info_t;
-#define IMG_PIX_NORM_14I_35CM_L1 2304
 #define IMG_PIX_NORM_14I_35CM_L2 2560
-#define IMG_PIX_NORM_17I_43CM_L1 2800
 #define IMG_PIX_NORM_17I_43CM_L2 3072
 #define IMG_BITS_DEP_NORM (2*8)
 
@@ -44,6 +41,8 @@ typedef struct
     QString cfg_file_pth, log_file_pth, tpl_file_pth;
     QString img_file_pth, img_file_ext;
     QString host_ip;
+
+    QString configName() const { return sid == FPD_SID_NONE ? model : mfg + model; }
 }fpd_model_info_t;
 
 /*PZM dose not have trigger mode definition. So we define it here by ourseleves.*/
@@ -63,13 +62,11 @@ public:
     CFpdModels();
     ~CFpdModels();
 
-    /*parameter: n, the "fpdname" element in base.xml file.*/
-    fpd_model_info_t* get_fpd_minfo_from_name(const QString &n);
+    fpd_model_info_t* get_fpd_minfo_from_name(const QString &name) const;
     void fill_host_ip_info_from_cfg(const QMap<QString, QString>& fpd_name_host_ip_map);
 
 private:
     fpd_model_info_list_t m_fpd_model_info_list;
-    bool fpd_name_model_match(const QString &name, const QString &model);
     void clear_fpd_model_list();
     void setup_fpd_model_list();
 };

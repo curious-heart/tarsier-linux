@@ -1,15 +1,9 @@
 #include "fpdmodels.h"
-#include "IRayInclude.h"
-#include "pzm/sdk_4.1.16/ComApi/NetCom.h"
 #include "logger.h"
 
 /*
  * All supported FPD models info.
 */
-
-static const char* FPD_MFG_IRAY = "iRay"; //奕瑞
-static const char* IRAY_MODEL_MARS1417V3 = "Mars1417V3";
-static const char* IRAY_MODEL_MARS1717 = "Mars1717V3";
 
 static const char* FPD_MFG_PZM = "PZM"; //品臻
 static const char* PZM_MODEL_4343Z = "4343Z";
@@ -54,68 +48,6 @@ void CFpdModels::setup_fpd_model_list()
         info->def_trigger_mdde = INVALID_TRIGGER_MODE;
         info->host_ip = "";
         m_fpd_model_info_list.insert(FPD_MODEL_NONE, info);
-    }
-
-    /*iRay----------------------------------------*/
-    static const char* TRIGGER_MODE_OUTER = "Outer";
-    static const char* TRIGGER_MODE_INNER = "Inner";
-    static const char* TRIGGER_MODE_SOFT = "Software";
-    static const char* TRIGGER_MODE_PREP = "PREP";
-    static const char* TRIGGER_MODE_SRV = "Service";
-    static const char* TRIGGER_MODE_FREESYNC = "FreeSync";
-    static const char* IRAY_API_LIB_PFN = "FpdSys";
-    static const char* IRAY_CFG_FILE_PTH = "";
-    static const char* IRAY_LOG_FILE_PTH = "";
-    static const char* IRAY_TPL_FILE_PTH = "";
-    static const char* IRAY_IMG_FILE_PTH = "";
-    static const char* IRAY_IMG_FILE_EXT = ".tif";
-    info = new(fpd_model_info_t);
-    if(info)
-    {//1417V3
-        info->sid = FPD_SID_IRAY_STATIC;
-        info->mfg = FPD_MFG_IRAY;
-        info->model = IRAY_MODEL_MARS1417V3;
-        info->api_lib_pfn = IRAY_API_LIB_PFN;
-        info->cfg_file_pth = IRAY_CFG_FILE_PTH;
-        info->log_file_pth = IRAY_LOG_FILE_PTH;
-        info->tpl_file_pth = IRAY_TPL_FILE_PTH;
-        info->img_file_pth = IRAY_IMG_FILE_PTH;
-        info->img_file_ext = IRAY_IMG_FILE_EXT;
-        info->img_info = {IMG_PIX_NORM_14I_35CM_L1, IMG_PIX_NORM_17I_43CM_L1, IMG_BITS_DEP_NORM};
-        info->trigger_mode_list.insert(TRIGGER_MODE_OUTER, Enm_TriggerMode_Outer);
-        info->trigger_mode_list.insert(TRIGGER_MODE_INNER, Enm_TriggerMode_Inner);
-        info->trigger_mode_list.insert(TRIGGER_MODE_SOFT, Enm_TriggerMode_Soft);
-        info->trigger_mode_list.insert(TRIGGER_MODE_PREP, Enm_TriggerMode_Prep);
-        info->trigger_mode_list.insert(TRIGGER_MODE_SRV, Enm_TriggerMode_Service);
-        info->trigger_mode_list.insert(TRIGGER_MODE_FREESYNC, Enm_TriggerMode_FreeSync);
-        info->def_trigger_mdde = Enm_TriggerMode_Inner;
-        info->host_ip = "";
-
-        m_fpd_model_info_list.insert(IRAY_MODEL_MARS1417V3, info);
-    }
-    info = new(fpd_model_info_t);
-    if(info)
-    {//1717
-        info->sid = FPD_SID_IRAY_STATIC;
-        info->mfg = FPD_MFG_IRAY;
-        info->model = IRAY_MODEL_MARS1717;
-        info->api_lib_pfn = IRAY_API_LIB_PFN;
-        info->cfg_file_pth = IRAY_CFG_FILE_PTH;
-        info->log_file_pth = IRAY_LOG_FILE_PTH;
-        info->tpl_file_pth = IRAY_TPL_FILE_PTH;
-        info->img_file_pth = IRAY_IMG_FILE_PTH;
-        info->img_file_ext = IRAY_IMG_FILE_EXT;
-        info->img_info = {IMG_PIX_NORM_17I_43CM_L1, IMG_PIX_NORM_17I_43CM_L1, IMG_BITS_DEP_NORM};
-        info->trigger_mode_list.insert(TRIGGER_MODE_OUTER, Enm_TriggerMode_Outer);
-        info->trigger_mode_list.insert(TRIGGER_MODE_INNER, Enm_TriggerMode_Inner);
-        info->trigger_mode_list.insert(TRIGGER_MODE_SOFT, Enm_TriggerMode_Soft);
-        info->trigger_mode_list.insert(TRIGGER_MODE_PREP, Enm_TriggerMode_Prep);
-        info->trigger_mode_list.insert(TRIGGER_MODE_SRV, Enm_TriggerMode_Service);
-        info->trigger_mode_list.insert(TRIGGER_MODE_FREESYNC, Enm_TriggerMode_FreeSync);
-        info->def_trigger_mdde = Enm_TriggerMode_Inner;
-        info->host_ip = "";
-
-        m_fpd_model_info_list.insert(IRAY_MODEL_MARS1717, info);
     }
 
     /*PZM----------------------------------------*/
@@ -187,21 +119,6 @@ void CFpdModels::fill_host_ip_info_from_cfg(const QMap<QString, QString>& fpd_na
     }
 }
 
-/*parameter: n, the "fpdname" element in base.xml file.*/
-fpd_model_info_t* CFpdModels:: get_fpd_minfo_from_name(const QString &n)
-{
-    fpd_model_info_list_t::iterator it;
-    for(it = m_fpd_model_info_list.begin(); it != m_fpd_model_info_list.end(); ++it)
-    {
-        //if(n.contains(it.key()))
-        if(fpd_name_model_match(n, it.key()))
-        {
-            return it.value();
-        }
-    }
-    return nullptr;
-}
-
 void CFpdModels::clear_fpd_model_list()
 {
     fpd_model_info_list_t::iterator it = m_fpd_model_info_list.begin();
@@ -214,14 +131,13 @@ void CFpdModels::clear_fpd_model_list()
     m_fpd_model_info_list.clear();
 }
 
-bool CFpdModels::fpd_name_model_match(const QString &name, const QString &model)
+fpd_model_info_t* CFpdModels::get_fpd_minfo_from_name(const QString &name) const
 {
-    if(name.contains(model))
+    // The XML and INI use the full name. Also accept an exact short model number.
+    for (auto *info : m_fpd_model_info_list)
     {
-        return true;
+        if (name == info->model || name == info->configName())
+            return info;
     }
-    else
-    {
-        return false;
-    }
+    return nullptr;
 }

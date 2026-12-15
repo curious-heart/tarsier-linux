@@ -81,3 +81,6 @@ tarsier_log/
 *.raw
 *.tif
 *.tiff
+
+# 运行时曝光恢复标记
+**/data/.exposure-pending

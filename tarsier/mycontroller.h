@@ -2,11 +2,13 @@
 #define MYCONTROLLER_H
 
 #include <QObject>
+#include <QSet>
 #include <QModbusDevice>
 #include <QModbusDataUnit>
 
 QT_BEGIN_NAMESPACE
 class QModbusClient;
+class QModbusReply;
 QT_END_NAMESPACE
 
 enum Enm_Connect_State
@@ -26,13 +28,18 @@ public:
     ~MyController();
     int ConnectionController();
     int DisconnectionController();
-    void readData(int address, quint16 size, int serverAddress);
-    bool writeData(int address, quint16 size, int serverAddress, QVector<quint16> data);
+    // 非零 requestId 随异步回复原样返回，普通后台读取使用 0。
+    void readData(int address, quint16 size, int serverAddress, quint64 requestId = 0);
+    bool writeData(int address, quint16 size, int serverAddress, QVector<quint16> data, quint64 requestId = 0);
 private:
-    QModbusClient *modbusRtuDevice = nullptr, *modbusTcpDevice = nullptr;
     QModbusClient *modbusDevice = nullptr;
-    QString m_curr_hv_intf_name;
-    bool prepare_mb_device();
+    QSet<int> pendingReads;
+    bool closing = false;
+    bool deliveringReply = false;
+    quint64 generation = 0;
+    void retireClient();
+    void closeSession(bool insideBackend);
+    void watchReply(QModbusReply *reply);
 
 signals:
     /**
@@ -49,17 +56,16 @@ signals:
      * @brief readDataFinished 读取下位机数据已经完成
      * @param map 获得的数据
      */
-    void readDataFinished(QMap<int,quint16> map);
+    void readDataFinished(QMap<int,quint16> map, quint64 requestId);
     /**
      * @brief writeDataFinished 向下位机写入数据已经完成
      * @param cmd_addr 写入地址；ret 写入结果。
      */
-    void writeDataFinished(int cmd_addr, bool ret);
+    void writeDataFinished(int cmd_addr, bool ret, quint64 requestId);
 
 private slots:
     void onModbusErrorOccurred(QModbusDevice::Error newError);
     void onModbusStateChanged(QModbusDevice::State);
-    void onReadReady();
 };
 
 

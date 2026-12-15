@@ -215,11 +215,11 @@
 #fpdMsg{
     font: 22pt "黑体";
 }
-#fpdLabel,#fpdLabel_3,#fpdLabel_4,#fpdLabel_5,#fpdLabel_6,#fpdLabel_8{
+#fpdLabel_8{
     font: 12pt "黑体";
 }
 
-#groupBox,#PREPgroupBox{
+#groupBox{
     font: 12pt "黑体";
 }
 #trigger{
@@ -244,14 +244,6 @@ QRadioButton::indicator::unchecked {
 QRadioButton::indicator::checked {
     image:url(:/images/checkbox-checked.png);
 }
-#clearAcqParamDelayTime{
-    font: 10pt;
-    border:1px solid #D7D7D7;
-    border-radius:6px;
-    min-width:130px;
-    min-height:30px;
-}
-
 #ok{
     height:54px;
     width:186px;

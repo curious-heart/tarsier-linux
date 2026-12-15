@@ -1,290 +1,222 @@
 #include "mycontroller.h"
-#include <QModbusRtuSerialMaster>
-#include <QUrl>
-#include <QModbusTcpClient>
 #include "settingcfg.h"
-#include "logger.h"
-#include <QVariant>
-#include <QMetaEnum>
-#include <QDebug>
+#include <QModbusRtuSerialMaster>
+#include <QModbusTcpClient>
+#include <QTcpSocket>
+#include <QScopedValueRollback>
+#include <QTimer>
 
+MyController::MyController(QObject *parent) : QObject(parent) {}
 
-/**
- * @brief MyController::MyController 构造函数
- * @param parent
- */
-MyController::MyController(QObject *parent) : QObject(parent)
+MyController::~MyController()
 {
-    m_curr_hv_intf_name = SettingCfg::getInstance().getSystemSettingCfg().hvCtrlIntfName;
-    modbusRtuDevice = new QModbusRtuSerialMaster(this);
-    connect(modbusRtuDevice, &QModbusClient::errorOccurred,
-                this, &MyController::onModbusErrorOccurred);
-    connect(modbusRtuDevice, &QModbusClient::stateChanged,
-                this, &MyController::onModbusStateChanged);
-
-    modbusTcpDevice = new QModbusTcpClient(this);
-    connect(modbusTcpDevice, &QModbusClient::errorOccurred,
-                this,&MyController::onModbusErrorOccurred);
-    connect(modbusTcpDevice, &QModbusClient::stateChanged,
-                this, &MyController::onModbusStateChanged);
-
-    modbusDevice = nullptr;
+    retireClient();
 }
 
-/**
- * @brief MyController::~MyController 析构函数
- */
-MyController::~MyController(){
-    DisconnectionController();
-    delete modbusRtuDevice; modbusRtuDevice = nullptr;
-    delete modbusTcpDevice; modbusTcpDevice = nullptr;
+void MyController::retireClient()
+{
+    ++generation;
+    pendingReads.clear();
+    auto *client = modbusDevice;
     modbusDevice = nullptr;
+    if (!client)
+        return;
+    client->disconnect(this);
+    // TCP 不等待发送缓冲刷出。RTU close 会中止队列内所有尚未完成的请求。
+    if (auto *socket = qobject_cast<QTcpSocket *>(client->device()))
+        socket->abort();
+    client->disconnectDevice();
+    client->deleteLater();
 }
 
-bool MyController::prepare_mb_device()
+int MyController::ConnectionController()
 {
-    bool mb_device_switched = false;
-
-    if(!modbusDevice)
+    const auto &cfg = SettingCfg::getInstance().getSystemSettingCfg();
+    if (closing || modbusDevice || !cfg.communicationValid())
+        return 1;
+    const auto session = ++generation;
+    if (cfg.hvCtrlIntfName == gs_hvCtrlIntfName_NIC)
     {
-        if(gs_hvCtrlIntfName_NIC
-                == SettingCfg::getInstance().getSystemSettingCfg().hvCtrlIntfName)
-        {
-            modbusDevice = modbusTcpDevice;
-        }
-        else
-        {
-            modbusDevice = modbusRtuDevice;
-        }
-        mb_device_switched = true;
+        modbusDevice = new QModbusTcpClient(this);
+        modbusDevice->setConnectionParameter(QModbusDevice::NetworkAddressParameter, cfg.mb_tcp_ip_addr);
+        modbusDevice->setConnectionParameter(QModbusDevice::NetworkPortParameter, cfg.mb_tcp_port);
     }
     else
     {
-        if(m_curr_hv_intf_name !=
-                SettingCfg::getInstance().getSystemSettingCfg().hvCtrlIntfName)
-
-        {
-           if(gs_hvCtrlIntfName_NIC ==
-                SettingCfg::getInstance().getSystemSettingCfg().hvCtrlIntfName)
-           {
-               modbusDevice = modbusTcpDevice;
-               mb_device_switched = true;
-           }
-           else if(gs_hvCtrlIntfName_NIC == m_curr_hv_intf_name)
-           {
-               modbusDevice = modbusRtuDevice;
-               mb_device_switched = true;
-           }
-        }
+        modbusDevice = new QModbusRtuSerialMaster(this);
+        modbusDevice->setConnectionParameter(QModbusDevice::SerialPortNameParameter, cfg.hvCtrlIntfName);
+        modbusDevice->setConnectionParameter(QModbusDevice::SerialParityParameter, cfg.serialParity);
+        modbusDevice->setConnectionParameter(QModbusDevice::SerialBaudRateParameter, cfg.serialBaudRate);
+        modbusDevice->setConnectionParameter(QModbusDevice::SerialDataBitsParameter, cfg.serialDataBits);
+        modbusDevice->setConnectionParameter(QModbusDevice::SerialStopBitsParameter, cfg.serialStopBits);
     }
-    m_curr_hv_intf_name = SettingCfg::getInstance().getSystemSettingCfg().hvCtrlIntfName;
-    return mb_device_switched;
+    modbusDevice->setTimeout(cfg.timeout);
+    // Qt 将重试次数复制到每个请求。默认禁止重发，尤其是操作类写入。
+    modbusDevice->setNumberOfRetries(0);
+    connect(modbusDevice, &QModbusClient::errorOccurred, this, &MyController::onModbusErrorOccurred);
+    connect(modbusDevice, &QModbusClient::stateChanged, this, &MyController::onModbusStateChanged);
+    QTimer::singleShot(30000, this, [this, session] {
+        if (session == generation && modbusDevice && modbusDevice->state() == QModbusDevice::ConnectingState)
+        {
+            emit modbusErrorOccurred(tr("下位机连接超时"));
+            DisconnectionController();
+        }
+    });
+    return modbusDevice->connectDevice() ? 0 : 2;
 }
 
-
-/**
- * @brief MyController::ConnectionController 连接下位机控制器
- * @return
- */
-int MyController::ConnectionController()
+int MyController::DisconnectionController()
 {
-    bool mb_device_switched;
+    closeSession(deliveringReply);
+    return 0;
+}
 
-    mb_device_switched = prepare_mb_device();
-    if (!modbusDevice)
-    {
-        return 1;//初始化失败
-    }
-    if((modbusDevice->state()!=QModbusDevice::ConnectedState) || mb_device_switched)
-    {
-        if(gs_hvCtrlIntfName_NIC
-            == SettingCfg::getInstance().getSystemSettingCfg().hvCtrlIntfName)
+void MyController::closeSession(bool insideBackend)
+{
+    if (!modbusDevice || closing)
+        return;
+    // 显式取消（含主窗口超时）立即清队列。底层自身的错误通知须先离开 Qt 回调栈。
+    closing = true;
+    ++generation;
+    if (!insideBackend)
+        retireClient();
+    emit modbusStateChanged(Disconnecting);
+    QTimer::singleShot(0, this, [this] {
+        if (modbusDevice)
+            retireClient();
+        closing = false;
+        emit modbusStateChanged(Disconnected);
+    });
+}
+
+void MyController::watchReply(QModbusReply *reply)
+{
+    // 覆盖串口无法完成写入、TCP 只收到部分报文等底层响应计时器未运行的情况。
+    const auto session = generation;
+    QTimer::singleShot(30000, reply, [this, session, reply] {
+        if (generation == session && !reply->isFinished())
         {
-            QString mb_tcp_ip_addr = SettingCfg::getInstance().getSystemSettingCfg().mb_tcp_ip_addr;
-            int mb_tcp_port = SettingCfg::getInstance().getSystemSettingCfg().mb_tcp_port;
-            modbusDevice->setConnectionParameter(QModbusDevice::NetworkAddressParameter, mb_tcp_ip_addr);
-            modbusDevice->setConnectionParameter(QModbusDevice::NetworkPortParameter, mb_tcp_port);
+            emit modbusErrorOccurred(tr("下位机请求超时"));
+            DisconnectionController();
+        }
+    });
+}
+
+void MyController::readData(int address, quint16 size, int serverAddress, quint64 requestId)
+{
+    if (pendingReads.contains(address) && !requestId)
+        return;
+    const auto session = generation;
+    QModbusReply *reply = nullptr;
+    if (!closing && modbusDevice && modbusDevice->state() == QModbusDevice::ConnectedState
+            && serverAddress >= 1 && serverAddress <= 247 && !pendingReads.contains(address))
+    {
+        // 只有带事务编号的 TCP 后台读允许配置重试。RTU 超时后必须隔离会话。
+        auto *client = modbusDevice;
+        if (!requestId && qobject_cast<QModbusTcpClient *>(client))
+            client->setNumberOfRetries(SettingCfg::getInstance().getSystemSettingCfg().numberOfRetries);
+        const QModbusDataUnit unit(QModbusDataUnit::HoldingRegisters, address, size);
+        reply = client->sendReadRequest(unit, serverAddress);
+        client->setNumberOfRetries(0);
+    }
+    if (!reply)
+    {
+        if (session == generation && modbusDevice && !pendingReads.contains(address))
+            closeSession(true);
+        if (requestId)
+            emit readDataFinished({}, requestId);
+        return;
+    }
+    pendingReads.insert(address);
+    auto finish = [this, reply, session, requestId, address, size] {
+        // Qt 5 TCP 断开时可能再次完成尚未析构的 reply。
+        reply->disconnect(this);
+        reply->deleteLater();
+        QScopedValueRollback<bool> guard(deliveringReply, true);
+        if (session != generation)
+            return;
+        pendingReads.remove(address);
+        QMap<int, quint16> values;
+        const auto unit = reply->result();
+        if (reply->error() == QModbusDevice::NoError
+                && reply->rawResult().functionCode() == QModbusPdu::ReadHoldingRegisters
+                && unit.registerType() == QModbusDataUnit::HoldingRegisters
+                && unit.startAddress() == address && unit.valueCount() == size)
+        {
+            for (int i = 0; i < size; ++i)
+                values.insert(address + i, unit.value(i));
         }
         else
         {
-            QString hvCtrlIntfName=SettingCfg::getInstance().getSystemSettingCfg().hvCtrlIntfName;
-            int serialParity=SettingCfg::getInstance().getSystemSettingCfg().serialParity;
-            int serialBaudRate=SettingCfg::getInstance().getSystemSettingCfg().serialBaudRate;
-            int serialDataBits=SettingCfg::getInstance().getSystemSettingCfg().serialDataBits;
-            int serialStopBits=SettingCfg::getInstance().getSystemSettingCfg().serialStopBits;
-            modbusDevice->setConnectionParameter(QModbusDevice::SerialPortNameParameter,QVariant(hvCtrlIntfName));
-            modbusDevice->setConnectionParameter(QModbusDevice::SerialParityParameter,serialParity);
-            modbusDevice->setConnectionParameter(QModbusDevice::SerialBaudRateParameter,serialBaudRate);
-            modbusDevice->setConnectionParameter(QModbusDevice::SerialDataBitsParameter,serialDataBits);
-            modbusDevice->setConnectionParameter(QModbusDevice::SerialStopBitsParameter,serialStopBits);
+            emit modbusErrorOccurred(tr("下位机读取失败或回复不匹配：%1").arg(reply->errorString()));
+            closeSession(true);
         }
-
-        int timeout=SettingCfg::getInstance().getSystemSettingCfg().timeout;
-        int numberOfRetries=SettingCfg::getInstance().getSystemSettingCfg().numberOfRetries;
-        modbusDevice->setTimeout(timeout);//连接超时设置
-        modbusDevice->setNumberOfRetries(numberOfRetries);//连接失败重试次数设置
-        if(modbusDevice->connectDevice())
-        {//连接设备成功
-            return 0;
-        }else{
-            return 2;//连接失败
-        }
-    }
-    return 0;//连接成功
+        if (requestId || !values.isEmpty())
+            emit readDataFinished(values, requestId);
+    };
+    watchReply(reply);
+    if (reply->isFinished())
+        finish();
+    else
+        connect(reply, &QModbusReply::finished, this, finish);
 }
 
-
-/**
- * @brief MyController::DisconnectionController 断开下位机控制器
- * @return
- */
-int MyController::DisconnectionController()
+bool MyController::writeData(int address, quint16 size, int serverAddress, QVector<quint16> data,
+                             quint64 requestId)
 {
-    if(modbusDevice){
-        modbusDevice->disconnectDevice();
-    }
-    return 0;//成功断开
+    // 工程中所有写入均为单寄存器写，必须收到地址和值完全一致的回显。
+    if (closing || !modbusDevice || modbusDevice->state() != QModbusDevice::ConnectedState
+            || serverAddress < 1 || serverAddress > 247 || size != 1 || data.size() != 1)
+        return false;
+    const auto session = generation;
+    const QModbusDataUnit unit(QModbusDataUnit::HoldingRegisters, address, data);
+    modbusDevice->setNumberOfRetries(0);
+    auto *reply = modbusDevice->sendWriteRequest(unit, serverAddress);
+    if (!reply)
+        return false;
+    auto finish = [this, reply, address, session, requestId, data] {
+        // Qt 5 TCP 断开时可能再次完成尚未析构的 reply。
+        reply->disconnect(this);
+        reply->deleteLater();
+        QScopedValueRollback<bool> guard(deliveringReply, true);
+        if (session != generation)
+            return;
+        const auto result = reply->result();
+        const bool ok = reply->error() == QModbusDevice::NoError
+                && reply->rawResult().functionCode() == QModbusPdu::WriteSingleRegister
+                && result.registerType() == QModbusDataUnit::HoldingRegisters
+                && result.startAddress() == address && result.values() == data;
+        if (!ok)
+        {
+            emit modbusErrorOccurred(tr("下位机写入失败或回显不匹配：%1").arg(reply->errorString()));
+            closeSession(true);
+        }
+        emit writeDataFinished(address, ok, requestId);
+    };
+    watchReply(reply);
+    if (reply->isFinished())
+        finish();
+    else
+        connect(reply, &QModbusReply::finished, this, finish);
+    return true;
 }
 
-
-/**
- * @brief MyController::readData 读取下位机控制器的数据
- * @param address 起始地址
- * @param size 个数
- * @param serverAddress 服务器地址
- */
-void MyController::readData(int address, quint16 size, int serverAddress){
-    if (!modbusDevice){
+void MyController::onModbusErrorOccurred(QModbusDevice::Error error)
+{
+    if (sender() != modbusDevice || closing || error == QModbusDevice::NoError)
         return;
-    }
-    if (auto *reply = modbusDevice->sendReadRequest(QModbusDataUnit(QModbusDataUnit::HoldingRegisters,address,size), serverAddress)) {
-        if (!reply->isFinished()){
-            connect(reply, &QModbusReply::finished, this, &MyController::onReadReady);
-        }else{
-            delete reply;//广播回复立即返回
-        }
-    }else{
-        //printf("读取数据错误\n");
-        DIY_LOG(LOG_ERROR, "读取数据错误\n");
-    }
+    emit modbusErrorOccurred(modbusDevice->errorString());
+    closeSession(true);
 }
 
-
-/**
- * @brief MyController::writeData 给下位机控制器写入数据
- * @param address 起始地址
- * @param size 个数
- * @param serverAddress 服务器地址
- * @param data 提交的数据
- * @return 写入是否成功
- */
-bool MyController::writeData(int address, quint16 size, int serverAddress, QVector<quint16> data){
-    if (!modbusDevice){
-        return false;
-    }
-    QModbusDataUnit writeUnit=QModbusDataUnit(QModbusDataUnit::HoldingRegisters,address,size);
-    for (int i = 0,total = int(writeUnit.valueCount()); i <total; i++) {
-        if (data.size() > i){
-            writeUnit.setValue(i, data.at(i));
-        }
-    }
-    if (auto *reply = modbusDevice->sendWriteRequest(writeUnit, serverAddress))
-    {
-        if (!reply->isFinished()){
-            connect(reply, &QModbusReply::finished,
-                    this,
-                    [this, reply, address]()
-                    {
-                        bool ret = true;
-                        if (reply->error() == QModbusDevice::ProtocolError) {
-                            ret = false;
-                            emit modbusErrorOccurred(tr("Write response error: %1 (Mobus exception: 0x%2)")
-                                                     .arg(reply->errorString()).arg(reply->rawResult().exceptionCode(), -1, 16));
-                        } else if (reply->error() != QModbusDevice::NoError) {
-                            ret = false;
-                            emit modbusErrorOccurred(tr("Write response error: %1 (Mobus error code: 0x%2)").
-                                                     arg(reply->errorString()).arg(reply->error(), -1, 16));
-                        }
-                        reply->deleteLater();
-
-                        emit writeDataFinished(address, ret);
-                    });
-        }else {
-            reply->deleteLater(); //广播回复立即返回
-            emit writeDataFinished(address, true);
-        }
-        return true;
-    }else {
-        DIY_LOG(LOG_ERROR, "Write data error!");
-        //printf("写入数据错误\n ");
-        return false;
-    }
-}
-
-
-/**
- * @brief MyController::onModbusErrorOccurred 接收错误信息（包装后便于其他类使用）
- * @param newError 错误信息
- */
-void MyController::onModbusErrorOccurred(QModbusDevice::Error newError){
-    QMetaEnum  metaEnum = QMetaEnum ::fromType<QModbusDevice::Error>();
-    emit modbusErrorOccurred(metaEnum.valueToKey(newError));
-}
-
-/**
- * @brief MyController::onModbusStateChanged Modbus的状态（包装后便于其他类使用）
- * @param state 状态
- */
 void MyController::onModbusStateChanged(QModbusDevice::State state)
 {
-    /*
-        QModbusDevice::UnconnectedState 0   The device is disconnected.
-        QModbusDevice::ConnectingState  1   The device is being connected.
-        QModbusDevice::ConnectedState   2   The device is connected to the Modbus network.
-        QModbusDevice::ClosingState     3   The device is being closed.
-    */
-    static const Enm_Connect_State mb_st_map_to_local_state[] =
-    {
-        Disconnected,
-        Connecting,
-        Connected,
-        Disconnecting,
-    };
-
-    DIY_LOG(LOG_INFO, QString("modbus (QModbusDevice:: state):%1, (local::state):%2")
-                        .arg(state).arg(mb_st_map_to_local_state[state]));
-    emit modbusStateChanged(mb_st_map_to_local_state[state]);
-}
-
-
-/**
- * @brief MyController::onReadReady 准备读取数据
- */
-void MyController::onReadReady(){
-    auto reply = qobject_cast<QModbusReply *>(sender());
-    if (!reply){
+    if (sender() != modbusDevice || closing)
         return;
-    }
-    QMap<int,quint16> map;
-    if (reply->error() == QModbusDevice::NoError) {
-        const QModbusDataUnit unit = reply->result();
-        for (int i = 0, total = int(unit.valueCount()); i < total; ++i) {
-//        qDebug()<<tr("Address: %1, Value: %2").arg(unit.startAddress() + i)
-//                                     .arg(QString::number(unit.value(i),
-//                                          unit.registerType() <= QModbusDataUnit::Coils ? 10 : 16));
-            map.insert(unit.startAddress() + i, unit.value(i));
-        }
-    } else if (reply->error() == QModbusDevice::ProtocolError) {
-        emit modbusErrorOccurred(tr("Read response error: %1 (Mobus exception: 0x%2)").
-                                 arg(reply->errorString()).
-                                 arg(reply->rawResult().exceptionCode(), -1, 16));
-    } else {
-        emit modbusErrorOccurred(tr("Read response error: %1 (code: 0x%2)").
-                                 arg(reply->errorString()).
-                                 arg(reply->error(), -1, 16));
-    }
-    if(map.size() > 0){
-        emit readDataFinished(map);
-    }
-    reply->deleteLater();
+    if (state == QModbusDevice::ConnectedState)
+        emit modbusStateChanged(Connected);
+    else if (state == QModbusDevice::ConnectingState)
+        emit modbusStateChanged(Connecting);
+    else
+        closeSession(true);
 }

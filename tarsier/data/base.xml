@@ -1,16 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <base>
-    <fpds> 
-	<fpd>
-	    <fpdname>Mars1417V3</fpdname> 
-	    <fpdworkdir>work_dir/Mars1417V3</fpdworkdir> 
-	    <fpdtriggermode>Inner/Software/PREP/FreeSync</fpdtriggermode>
-        </fpd>
-	<fpd>
-	    <fpdname>Mars1717V3</fpdname> 
-	    <fpdworkdir>work_dir/Mars1717V3</fpdworkdir> 
-	    <fpdtriggermode>Inner/Software/PREP/FreeSync</fpdtriggermode>
-        </fpd>
+    <fpds>
 	<fpd>
 	    <fpdname>PZM4343Z</fpdname> 
 	    <fpdworkdir>work_dir/PZM4343Z</fpdworkdir> 

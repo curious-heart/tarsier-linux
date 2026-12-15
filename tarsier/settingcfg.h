@@ -7,7 +7,7 @@
 #include <QMap>
 #include <QSerialPort>
 #include <QtXml/QDomDocument>
-#include <include/IRayEnumDef.h>
+#include "fpdmodels.h"
 
 #define MIN_TUBE_VOL 55 //kv
 #define MAX_TUBE_VOL 90
@@ -33,10 +33,10 @@ typedef struct
     int idx;
     int vol, amt, dura;
 }exposure_opt_item_t;
-typedef QMap<int, exposure_opt_item_t*> exposure_opts_t;
+typedef QMap<int, exposure_opt_item_t> exposure_opts_t;
 
 struct SystemSettingCfg{
-    QString hvCtrlIntfName = "COM1";  //串口名称
+    QString hvCtrlIntfName;  //串口名称
     int serialParity=QSerialPort::NoParity;
     int serialBaudRate=QSerialPort::Baud9600;
     int serialDataBits=QSerialPort::Data8;
@@ -46,32 +46,25 @@ struct SystemSettingCfg{
 
     int timeout=1000;
     int numberOfRetries=3;
-    int serverAddress=1;//1-255
+    int serverAddress=1;
     int exposureTimeIndex=DEF_EXPOSURE_DURA_IDX /*25*/;
     int tubeVol = DEF_TUBE_VOL;
     int tubeAmt = DEF_TUBE_AMT;
     int isAutoOff=0;
-    QString fpdName=""; //This var contains FPD_NAME_NONE_INTERNAL_STR but not FPD_NAME_NONE_ZH_STR.
+    QString fpdName; // Empty until selected. "None" is an explicit choice.
     QString fpdWorkDir="";
     QString sleepTime="off";
     QString shutdownTime="off";
     QString imageDir="";
     int currExposureOpt = DEF_CURR_EXPOSURE_OPT;
+    bool communicationValid() const;
+    bool exposureValid() const;
 };
 struct SystemBaseCfg{
-    QStringList fpdNameList;//探测器列表
     QMap<QString, QString> fpdworkdirMap;//探测器与工作目录的对应关系
 };
 struct FpdSettingCfg{
-    int trigger=0;//默认Software触发模式
-    int PREP_clearAcqParamDelayTime=3000;//清空和采图之间的时间间隔 默认3000ms
-    int offsetCorrectOption=Enm_CorrectOption::Enm_CorrectOp_SW_PreOffset;
-    int gainCorrectOption=Enm_CorrectOption::Enm_CorrectOp_SW_Gain;
-    int defectCorrectOption=Enm_CorrectOption::Enm_CorrectOp_SW_Defect;
-
-    int softwareTriggerWaitTimeBeforeAcqImg = 8950; //ms. software触发模式下，曝光之后、数据采集之前需要等待的时间。
-    int innerTriggerWaitTimeBeforeAcqImg = 7650; //ms. inner触发模式下，曝光之后、数据采集之前需要等待的时间。
-
+    int trigger = INVALID_TRIGGER_MODE;
     ip_intf_type_t fpd_conn_media = IP_INTF_WIFI;
 };
 struct FpdBaseCfg{
@@ -79,25 +72,16 @@ struct FpdBaseCfg{
     QMap<QString, QString> fpdHostIp;
 };
 
-/* Just use the existed FpdSettingCfg,although for some fpd, not all info are valid.
- * currently, we care "trigger" only.
- *
- * key: INI_GRP_FPD_HIS + "/" + fpdname
- * FPD_NAME_NONE_ZH_STR is not used here. we use FPD_NAME_NONE_INTERNAL_STR.
-*/
-typedef QMap<QString, struct FpdSettingCfg*> fpd_settings_his_t;
-
 class SettingCfg : public QObject
 {
     Q_OBJECT
 public:
     static SettingCfg & getInstance();
     explicit SettingCfg(QObject *parent = nullptr);
-    ~SettingCfg();
     void readSettingConfig();
     void writeSettingConfig(SystemSettingCfg * ssc,FpdSettingCfg * fsc);
-    void update_fpd_setting_his();
-    struct FpdSettingCfg* get_fpd_his(QString & name);
+    bool selectFpd(const QString &name, int trigger = INVALID_TRIGGER_MODE);
+    fpd_model_info_t *currentFpdModel() const;
     QString fpd_name_internal_to_ui(const QString &name);
     QString fpd_name_ui_to_internal(const QString &name);
     /*
@@ -109,24 +93,25 @@ public:
     SystemSettingCfg &getSystemSettingCfg();
     FpdSettingCfg &getFpdSettingCfg();
     void readBaseConfig();
+    bool selectionPending() const { return m_selectionPending; }
+    void confirmSelection();
+    bool baseConfigValid() const { return m_baseConfigValid; }
     SystemBaseCfg& getSystemBaseCfg();
     FpdBaseCfg &getFpdBaseCfg();
-    exposure_opts_t& getExposureOptsCfg();
+    const exposure_opts_t& getExposureOptsCfg() const;
 private:
     SystemSettingCfg systemSettingCfg;
     FpdSettingCfg fpdSettingCfg;
     SystemBaseCfg systemBaseCfg;
     FpdBaseCfg fpdBaseCfg;
-    fpd_settings_his_t m_fpd_settings_his;
+    CFpdModels fpdModels;
 
+    bool m_selectionPending = false;
+    bool m_baseConfigValid = false;
     exposure_opts_t exposureOptsCfg;
     void read_exposure_opts_cfg(QDomDocument &doc);
     void construct_default_exposure_opts();
-    void init_exposure_opt_item(exposure_opt_item_t* opt_item);
-    void clear_exposure_opts_cfg();
-    bool check_exposure_opt_value(exposure_opt_item_t* opt_item);
-
-    void clear_fpd_settings_his();
+    bool check_exposure_opt_value(const exposure_opt_item_t &item) const;
 };
 
 #endif // SETTINGCFG_H

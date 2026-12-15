@@ -1,9 +1,8 @@
 #include "settingcfg.h"
 #include "logger.h"
-#include "fpdsetting.h"
 #include <QSettings>
 #include <QFile>
-#include <iostream>
+#include <QHostAddress>
 
 const QString gs_hvCtrlIntfName_NIC = "NIC";
 
@@ -35,96 +34,16 @@ static const char* TAG_STR_DURATION = "dura";
 static const char* TAG_STR_IDX = "idx";
 static const char* TAG_HOST_IP = "host_ip";
 
-typedef struct
+bool SettingCfg::check_exposure_opt_value(const exposure_opt_item_t &item) const
 {
-    QString key_or_tag;
-    void* ptr;
-}read_cfg_helper_t;
-
-void SettingCfg::clear_exposure_opts_cfg()
-{
-    exposure_opts_t::iterator it = exposureOptsCfg.begin();
-    while(it != exposureOptsCfg.end())
-    {
-        delete it.value();
-        ++it;
-    }
-    exposureOptsCfg.clear();
-}
-
-void SettingCfg::clear_fpd_settings_his()
-{
-    fpd_settings_his_t::iterator it = m_fpd_settings_his.begin();
-    while(it != m_fpd_settings_his.end())
-    {
-        delete it.value();
-        ++it;
-    }
-    m_fpd_settings_his.clear();
-}
-
-bool SettingCfg::check_exposure_opt_value(exposure_opt_item_t* opt_item)
-{
-    if(!opt_item)
-    {
+    if (item.idx < 0 || item.title.isEmpty())
         return false;
-    }
-
-    if(opt_item->idx < 0)
-    {
-       DIY_LOG(LOG_ERROR,
-               QString("Invalid exposure_opts %1: %2. It should be int and >= 0.")
-               .arg(TAG_STR_IDX).arg(opt_item->idx));
-       return false;
-    }
-    if(opt_item->type == exposure_opt_type_manual)
-    {
+    if (item.type == exposure_opt_type_manual)
         return true;
-    }
-
-    if((opt_item->type != exposure_opt_type_auto)
-            && (opt_item->type != exposure_opt_type_manual))
-    {
-        DIY_LOG(LOG_ERROR,
-                QString("Invalid exposure_opts %1: %2. It should be int of %3 or %4.")
-                .arg(TAG_STR_TYPE).arg(opt_item->type).arg(exposure_opt_type_auto).arg(exposure_opt_type_manual));
-        return false;
-    }
-    if((opt_item->vol > MAX_TUBE_VOL) || (opt_item->vol < MIN_TUBE_VOL))
-    {
-       DIY_LOG(LOG_ERROR,
-               QString("Invalid exposure_opts %1: %2. It should be int between [%3, %4].")
-               .arg(TAG_STR_TUBE_VOL).arg(opt_item->vol).arg(MIN_TUBE_VOL).arg(MAX_TUBE_VOL));
-       return false;
-    }
-    if((opt_item->amt > MAX_TUBE_AMT) || (opt_item->amt < MIN_TUBE_AMT))
-    {
-       DIY_LOG(LOG_ERROR,
-               QString("Invalid exposure_opts %1: %2. It should be int between [%3, %4].")
-               .arg(TAG_STR_TUBE_AMT).arg(opt_item->amt).arg(MIN_TUBE_AMT).arg(MAX_TUBE_AMT));
-       return false;
-    }
-    if((opt_item->dura >= MAX_EXPOSURE_DURA_STEP) || (opt_item->dura < 0))
-    {
-       DIY_LOG(LOG_ERROR,
-               QString("Invalid exposure_opts %1: %2. It should be int between [%3, %4].")
-               .arg(TAG_STR_DURATION).arg(opt_item->dura).arg(0).arg(MAX_EXPOSURE_DURA_STEP-1));
-       return false;
-    }
-
-    return true;
-}
-void SettingCfg::init_exposure_opt_item(exposure_opt_item_t* opt_item)
-{
-    if(opt_item)
-    {
-        opt_item->idx = -1;
-        opt_item->title = "";
-        opt_item->type = (exposure_opt_type_t)-1;
-        opt_item->vol = MIN_TUBE_VOL - 1;
-        opt_item->amt = MIN_TUBE_AMT - 1;
-        opt_item->dura = -1;
-    }
+    return item.type == exposure_opt_type_auto
+            && item.vol >= MIN_TUBE_VOL && item.vol <= MAX_TUBE_VOL
+            && item.amt >= MIN_TUBE_AMT && item.amt <= MAX_TUBE_AMT
+            && item.dura >= 0 && item.dura < MAX_EXPOSURE_DURA_STEP;
 }
 
 /**
@@ -142,14 +61,43 @@ SettingCfg &SettingCfg::getInstance(){
  * @param parent
  */
 SettingCfg::SettingCfg(QObject *parent): QObject(parent){
-    readSettingConfig();
     readBaseConfig();
+    readSettingConfig();
 }
 
-SettingCfg::~SettingCfg()
+bool SystemSettingCfg::exposureValid() const
 {
-    clear_exposure_opts_cfg();
-    clear_fpd_settings_his();
+    return tubeVol >= MIN_TUBE_VOL && tubeVol <= MAX_TUBE_VOL
+            && tubeAmt >= MIN_TUBE_AMT && tubeAmt <= MAX_TUBE_AMT
+            && exposureTimeIndex >= 0 && exposureTimeIndex < MAX_EXPOSURE_DURA_STEP;
+}
+
+bool SystemSettingCfg::communicationValid() const
+{
+    // 上限限制错误配置造成的长时间积压。地址 0 是 RTU 广播，不能确认执行结果。
+    if (hvCtrlIntfName.isEmpty() || timeout < 10 || timeout > 30000
+            || numberOfRetries < 0 || numberOfRetries > 10
+            || serverAddress < 1 || serverAddress > 247)
+        return false;
+    if (hvCtrlIntfName == gs_hvCtrlIntfName_NIC)
+    {
+        const QHostAddress ip(mb_tcp_ip_addr);
+        return ip.protocol() == QAbstractSocket::IPv4Protocol && ip.toString() == mb_tcp_ip_addr
+                && !ip.isMulticast() && ip != QHostAddress::AnyIPv4 && ip != QHostAddress::Broadcast
+                && mb_tcp_port > 0 && mb_tcp_port <= 65535;
+    }
+    return serialBaudRate > 0 && serialDataBits == QSerialPort::Data8
+            && (serialStopBits == QSerialPort::OneStop || serialStopBits == QSerialPort::TwoStop)
+            && (serialParity == QSerialPort::NoParity || serialParity == QSerialPort::EvenParity
+                || serialParity == QSerialPort::OddParity || serialParity == QSerialPort::MarkParity
+                || serialParity == QSerialPort::SpaceParity);
+}
+
+void SettingCfg::confirmSelection()
+{
+    if (m_baseConfigValid && currentFpdModel() && systemSettingCfg.communicationValid()
+            && exposureOptsCfg.contains(systemSettingCfg.currExposureOpt) && systemSettingCfg.exposureValid())
+        m_selectionPending = false;
 }
 
 /**
@@ -157,95 +105,128 @@ SettingCfg::~SettingCfg()
  */
 void SettingCfg::readSettingConfig(){
     QSettings settings(SETTING_CFG_INI , QSettings::IniFormat);
+    systemSettingCfg = SystemSettingCfg();
+    auto &cfg = systemSettingCfg;
+    auto integer = [&settings](const char *key, int fallback) {
+        bool ok;
+        const int value = settings.value(key, fallback).toInt(&ok);
+        return ok ? value : -1;
+    };
     settings.beginGroup("System");
-    systemSettingCfg.sleepTime = settings.value("sleepTime").isNull()?systemSettingCfg.sleepTime:settings.value("sleepTime").toString();
-    systemSettingCfg.shutdownTime = settings.value("shutdownTime").isNull()?systemSettingCfg.shutdownTime:settings.value("shutdownTime").toString();
-    systemSettingCfg.imageDir = settings.value("imageDir").isNull()?systemSettingCfg.imageDir:settings.value("imageDir").toString();
-    systemSettingCfg.hvCtrlIntfName = settings.value("hvCtrlIntfName").isNull()?systemSettingCfg.hvCtrlIntfName:settings.value("hvCtrlIntfName").toString();
+    cfg.sleepTime = settings.value("sleepTime", cfg.sleepTime).toString();
+    cfg.shutdownTime = settings.value("shutdownTime", cfg.shutdownTime).toString();
+    cfg.imageDir = settings.value("imageDir").toString();
+    cfg.hvCtrlIntfName = settings.value("hvCtrlIntfName").toString().trimmed();
     settings.endGroup();
     settings.beginGroup("RtuSerial");
-    systemSettingCfg.serialParity = settings.value("serialParity").isNull()?systemSettingCfg.serialParity:settings.value("serialParity").toInt();
-    systemSettingCfg.serialBaudRate = settings.value("serialBaudRate").isNull()?systemSettingCfg.serialBaudRate:settings.value("serialBaudRate").toInt();
-    systemSettingCfg.serialDataBits = settings.value("serialDataBits").isNull()?systemSettingCfg.serialDataBits:settings.value("serialDataBits").toInt();
-    systemSettingCfg.serialStopBits = settings.value("serialStopBits").isNull()?systemSettingCfg.serialStopBits:settings.value("serialStopBits").toInt();
-    systemSettingCfg.timeout = settings.value("timeout").isNull()?systemSettingCfg.timeout:settings.value("timeout").toInt();
-    systemSettingCfg.numberOfRetries = settings.value("numberOfRetries").isNull()?systemSettingCfg.numberOfRetries:settings.value("numberOfRetries").toInt();
-    systemSettingCfg.serverAddress = settings.value("serverAddress").isNull()?systemSettingCfg.serverAddress:settings.value("serverAddress").toInt();
-    systemSettingCfg.exposureTimeIndex= settings.value(INI_KEY_RTUSERIAL_EXPOSURE_TIME_IDX).isNull()?systemSettingCfg.exposureTimeIndex:settings.value(INI_KEY_RTUSERIAL_EXPOSURE_TIME_IDX).toInt();
-    systemSettingCfg.tubeVol = settings.value(INI_KEY_RTUSERIAL_TUBE_VOL, DEF_TUBE_VOL).toInt();
-    systemSettingCfg.tubeAmt = settings.value(INI_KEY_RTUSERIAL_TUBE_AMT , DEF_TUBE_AMT).toInt();
-    systemSettingCfg.isAutoOff = settings.value("isAutoOff").isNull()?systemSettingCfg.isAutoOff:settings.value("isAutoOff").toInt();
+    cfg.serialParity = integer("serialParity", cfg.serialParity);
+    cfg.serialBaudRate = integer("serialBaudRate", cfg.serialBaudRate);
+    cfg.serialDataBits = integer("serialDataBits", cfg.serialDataBits);
+    cfg.serialStopBits = integer("serialStopBits", cfg.serialStopBits);
+    cfg.timeout = integer("timeout", cfg.timeout);
+    cfg.numberOfRetries = integer("numberOfRetries", cfg.numberOfRetries);
+    cfg.serverAddress = integer("serverAddress", cfg.serverAddress);
+    cfg.exposureTimeIndex = integer(INI_KEY_RTUSERIAL_EXPOSURE_TIME_IDX, DEF_EXPOSURE_DURA_IDX);
+    cfg.tubeVol = integer(INI_KEY_RTUSERIAL_TUBE_VOL, DEF_TUBE_VOL);
+    cfg.tubeAmt = integer(INI_KEY_RTUSERIAL_TUBE_AMT, DEF_TUBE_AMT);
+    const bool manualValid = cfg.exposureValid() && settings.contains(INI_KEY_RTUSERIAL_TUBE_VOL)
+            && settings.contains(INI_KEY_RTUSERIAL_TUBE_AMT) && settings.contains(INI_KEY_RTUSERIAL_EXPOSURE_TIME_IDX);
+    if (!cfg.exposureValid())
+    {
+        // 仅供编辑，失效手动项必须由用户重新确认。
+        cfg.tubeVol = DEF_TUBE_VOL;
+        cfg.tubeAmt = DEF_TUBE_AMT;
+        cfg.exposureTimeIndex = DEF_EXPOSURE_DURA_IDX;
+    }
+    cfg.isAutoOff = integer("isAutoOff", 0) == 1;
     settings.endGroup();
 
     settings.beginGroup(INI_GRP_MB_TCP_CLIENT);
-    systemSettingCfg.mb_tcp_ip_addr = settings.value(INI_KEY_MB_TCP_IP_ADDR).isNull()?systemSettingCfg.mb_tcp_ip_addr:settings.value(INI_KEY_MB_TCP_IP_ADDR).toString();
-    systemSettingCfg.mb_tcp_port = settings.value(INI_KEY_MB_TCP_PORT).isNull()?systemSettingCfg.mb_tcp_port:settings.value(INI_KEY_MB_TCP_PORT).toInt();
+    cfg.mb_tcp_ip_addr = settings.value(INI_KEY_MB_TCP_IP_ADDR, cfg.mb_tcp_ip_addr).toString().trimmed();
+    cfg.mb_tcp_port = integer(INI_KEY_MB_TCP_PORT, cfg.mb_tcp_port);
     settings.endGroup();
 
     settings.beginGroup("Fpd");
-    systemSettingCfg.fpdName=settings.value("fpdName").isNull()?systemSettingCfg.fpdName:settings.value("fpdName").toString();
-    systemSettingCfg.fpdWorkDir=settings.value("fpdWorkDir").isNull()?systemSettingCfg.fpdWorkDir:settings.value("fpdWorkDir").toString();
-    fpdSettingCfg.trigger=settings.value("trigger").isNull()?fpdSettingCfg.trigger:settings.value("trigger").toInt();
-    fpdSettingCfg.PREP_clearAcqParamDelayTime=settings.value("PREP_clearAcqParamDelayTime").isNull()?fpdSettingCfg.PREP_clearAcqParamDelayTime:settings.value("PREP_clearAcqParamDelayTime").toInt();
-    fpdSettingCfg.offsetCorrectOption=settings.value("offsetCorrectOption").isNull()?fpdSettingCfg.offsetCorrectOption:settings.value("offsetCorrectOption").toInt();
-    fpdSettingCfg.gainCorrectOption=settings.value("gainCorrectOption").isNull()?fpdSettingCfg.gainCorrectOption:settings.value("gainCorrectOption").toInt();
-    fpdSettingCfg.defectCorrectOption=settings.value("defectCorrectOption").isNull()?fpdSettingCfg.defectCorrectOption:settings.value("defectCorrectOption").toInt();
-    fpdSettingCfg.softwareTriggerWaitTimeBeforeAcqImg
-            = settings.value("softwareTriggerWaitBeforeAcqImg").isNull()?fpdSettingCfg.softwareTriggerWaitTimeBeforeAcqImg:settings.value("softwareTriggerWaitBeforeAcqImg").toInt();
-    fpdSettingCfg.innerTriggerWaitTimeBeforeAcqImg
-            = settings.value("innerTriggerWaitBeforeAcqImg").isNull()?fpdSettingCfg.innerTriggerWaitTimeBeforeAcqImg:settings.value("innerTriggerWaitBeforeAcqImg").toInt();
+    const QString media = settings.value(INI_KEY_CONNECT_MEDIA, INI_KEY_CONNECT_MEDIA_V_WIFI).toString().trimmed();
+    if (media == INI_KEY_CONNECT_MEDIA_V_WIFI)
+        fpdSettingCfg.fpd_conn_media = IP_INTF_WIFI;
+    else if (media == INI_KEY_CONNECT_MEDIA_V_ETH)
+        fpdSettingCfg.fpd_conn_media = IP_INTF_ETHERNET;
+    else
     {
-        QString c_m = settings.value(INI_KEY_CONNECT_MEDIA, INI_KEY_CONNECT_MEDIA_V_WIFI).toString();
-        if(INI_KEY_CONNECT_MEDIA_V_WIFI == c_m)
-        {
-            fpdSettingCfg.fpd_conn_media  = IP_INTF_WIFI;
-        }
-        else
-        {
-            fpdSettingCfg.fpd_conn_media  = IP_INTF_ETHERNET;
-        }
+        fpdSettingCfg.fpd_conn_media = IP_INTF_OTHER;
+        DIY_LOG(LOG_ERROR, "探测器连接介质无效，请检查 connectMedia。");
+    }
+
+    const QString name = settings.value("fpdName").toString().trimmed();
+    if (!selectFpd(name, settings.value(INI_KEY_TRIGGER_MODE, INVALID_TRIGGER_MODE).toInt()))
+    {
+        // 只有重新加载配置失败才清空当前选择，交互切换失败保留原型号。
+        systemSettingCfg.fpdName.clear();
+        systemSettingCfg.fpdWorkDir.clear();
+        fpdSettingCfg.trigger = INVALID_TRIGGER_MODE;
+        DIY_LOG(LOG_WARN, QString("Detector '%1' unavailable. Select a detector in system settings.").arg(name));
     }
     settings.endGroup();
 
     settings.beginGroup(INI_GRP_USER_SETTINGS);
-    systemSettingCfg.currExposureOpt = settings.value(INI_KEY_CURR_EXPOSURE_OPT, DEF_CURR_EXPOSURE_OPT).toInt();
-    settings.endGroup();
-
-    /*read fpd settings history.*/
-    /*read from ini file*/
-    settings.beginGroup(INI_GRP_FPD_HIS);
-    QStringList sub_keys = settings.allKeys();
-    struct FpdSettingCfg* his;
-    for(QString& fpdn: sub_keys)
-    {
-        his= new(struct FpdSettingCfg);
-        if(his)
-        {
-            settings.beginGroup(fpdn);
-            his->trigger = settings.value(INI_KEY_TRIGGER_MODE, INVALID_TRIGGER_MODE).toInt();
-            settings.endGroup();
-            m_fpd_settings_his.insert(QString("%1/%2").arg(INI_GRP_FPD_HIS, fpdn), his);
-        }
-    }
-    /*if current fpdname info is not in his, add it.*/
-    QString curr_fpd_name = systemSettingCfg.fpdName;
-    if(!m_fpd_settings_his.contains(curr_fpd_name)
-            || m_fpd_settings_his.value(curr_fpd_name)->trigger != fpdSettingCfg.trigger)
-    {
-        /*Note: Need to confirm if there is memory leak. For all QMap has a point as value.*/
-        his= new(struct FpdSettingCfg);
-        if(his)
-        {
-            his->trigger = fpdSettingCfg.trigger;
-            m_fpd_settings_his.insert(QString("%1/%2").arg(INI_GRP_FPD_HIS, curr_fpd_name), his);
-            settings.beginGroup(curr_fpd_name);
-            settings.setValue(INI_KEY_TRIGGER_MODE, fpdSettingCfg.trigger);
-            settings.endGroup();
-        }
-    }
+    const int opt = integer(INI_KEY_CURR_EXPOSURE_OPT, DEF_CURR_EXPOSURE_OPT);
+    // XML 无效时保留原配置键。有效 XML 中缺少已保存的选项时等待手动选择。
+    if (!settings.contains(INI_KEY_CURR_EXPOSURE_OPT) && !exposureOptsCfg.contains(opt))
+        systemSettingCfg.currExposureOpt = exposureOptsCfg.firstKey();
+    else
+        cfg.currExposureOpt = opt;
+    const auto selected = exposureOptsCfg.constFind(cfg.currExposureOpt);
+    if (selected != exposureOptsCfg.cend() && selected->type == exposure_opt_type_manual && !manualValid
+            && (settings.contains(INI_KEY_CURR_EXPOSURE_OPT) || !cfg.fpdName.isEmpty()))
+        cfg.currExposureOpt = -1;
+    m_selectionPending = !exposureOptsCfg.contains(cfg.currExposureOpt);
     settings.endGroup();
 }
 
+// Resolve the model, work directory and trigger together. Never interpret an
+// unknown or missing detector as an explicit request for controller-only mode.
+bool SettingCfg::selectFpd(const QString &name, int trigger)
+{
+    const auto *model = fpdModels.get_fpd_minfo_from_name(name);
+    if (!m_baseConfigValid || !model)
+        return false;
+
+    const QString key = model->configName();
+    if (model->sid == FPD_SID_NONE)
+    {
+        systemSettingCfg.fpdName = key;
+        systemSettingCfg.fpdWorkDir.clear();
+        fpdSettingCfg.trigger = INVALID_TRIGGER_MODE;
+        return true;
+    }
+
+    const QString dir = systemBaseCfg.fpdworkdirMap.value(key);
+    const QStringList modes = fpdBaseCfg.fpdTriggerModeMap.value(key);
+    if (dir.isEmpty() || modes.isEmpty() || fpdSettingCfg.fpd_conn_media == IP_INTF_OTHER)
+        return false;
+
+    if (trigger == INVALID_TRIGGER_MODE)
+    {
+        QSettings settings(SETTING_CFG_INI, QSettings::IniFormat);
+        settings.beginGroup(INI_GRP_FPD_HIS);
+        settings.beginGroup(key);
+        trigger = settings.value(INI_KEY_TRIGGER_MODE, model->def_trigger_mdde).toInt();
+    }
+    // readBaseConfig only registers models with an available default mode.
+    if (!modes.contains(model->trigger_mode_list.key(trigger)))
+        trigger = model->def_trigger_mdde;
+
+    systemSettingCfg.fpdName = key;
+    systemSettingCfg.fpdWorkDir = dir;
+    fpdSettingCfg.trigger = trigger;
+    return true;
+}
+
+fpd_model_info_t *SettingCfg::currentFpdModel() const
+{
+    return m_baseConfigValid ? fpdModels.get_fpd_minfo_from_name(systemSettingCfg.fpdName) : nullptr;
+}
 
 /**
  * @brief SettingCfg::writeSettingConfig 写入data/settingCfg.ini文件中的数据
@@ -253,38 +234,8 @@ void SettingCfg::readSettingConfig(){
  * @param fsc 探测器设置
  */
 void SettingCfg::writeSettingConfig(SystemSettingCfg * ssc, FpdSettingCfg * fsc){
-    /*
-    systemSettingCfg.hvCtrlIntfName= ssc->hvCtrlIntfName;
-    systemSettingCfg.fpdName=ssc->fpdName;
-    systemSettingCfg.serialParity=ssc->serialParity;
-    systemSettingCfg.serialBaudRate=ssc->serialBaudRate;
-    systemSettingCfg.serialDataBits=ssc->serialDataBits;
-    systemSettingCfg.serialStopBits=ssc->serialStopBits;
-    systemSettingCfg.timeout=ssc->timeout;
-    systemSettingCfg.numberOfRetries=ssc->numberOfRetries;
-    systemSettingCfg.serverAddress=ssc->serverAddress;
-    systemSettingCfg.fpdWorkDir=ssc->fpdWorkDir;
-    systemSettingCfg.sleepTime=ssc->sleepTime;
-    systemSettingCfg.shutdownTime=ssc->shutdownTime;
-    systemSettingCfg.exposureTimeIndex=ssc->exposureTimeIndex;
-    systemSettingCfg.imageDir=ssc->imageDir;
-    fpdSettingCfg.trigger=fsc->trigger;
-    fpdSettingCfg.PREP_clearAcqParamDelayTime=fsc->PREP_clearAcqParamDelayTime;
-    fpdSettingCfg.offsetCorrectOption=fsc->offsetCorrectOption;
-    fpdSettingCfg.gainCorrectOption=fsc->gainCorrectOption;
-    fpdSettingCfg.defectCorrectOption=fsc->defectCorrectOption;
-    */
-    /*
-    if(ssc)
-    {
-        DIY_LOG(LOG_INFO, "writeSettingConfig: ssc");
-    }
-    if(fsc)
-    {
-        DIY_LOG(LOG_INFO, "writeSettingConfig: fsc");
-    }
-    */
-
+    if (!m_baseConfigValid || m_selectionPending)
+        return;
     QSettings settings(SETTING_CFG_INI, QSettings::IniFormat);
     if(ssc)
     {
@@ -318,24 +269,31 @@ void SettingCfg::writeSettingConfig(SystemSettingCfg * ssc, FpdSettingCfg * fsc)
         settings.setValue(INI_KEY_CURR_EXPOSURE_OPT, ssc->currExposureOpt);
         settings.endGroup();
     }
+    // An unrelated settings save must not overwrite an unrecognized detector.
+    if (systemSettingCfg.fpdName.isEmpty())
+        return;
     settings.beginGroup("Fpd");
-    if(ssc)
+    if (ssc)
     {
         settings.setValue("fpdName", ssc->fpdName);
         settings.setValue("fpdWorkDir", ssc->fpdWorkDir);
     }
     if(fsc)
     {
-        settings.setValue("trigger", fsc->trigger);
-        settings.setValue("PREP_clearAcqParamDelayTime", fsc->PREP_clearAcqParamDelayTime);
-        settings.setValue("offsetCorrectOption", fsc->offsetCorrectOption);
-        settings.setValue("gainCorrectOption", fsc->gainCorrectOption);
-        settings.setValue("defectCorrectOption", fsc->defectCorrectOption);
+        settings.setValue(INI_KEY_TRIGGER_MODE, fsc->trigger);
+        if (fsc->fpd_conn_media != IP_INTF_OTHER)
+            settings.setValue(INI_KEY_CONNECT_MEDIA, fsc->fpd_conn_media == IP_INTF_WIFI
+                              ? INI_KEY_CONNECT_MEDIA_V_WIFI : INI_KEY_CONNECT_MEDIA_V_ETH);
     }
     settings.endGroup();
 
+    if (fsc && fsc->trigger != INVALID_TRIGGER_MODE)
+    {
+        settings.beginGroup(INI_GRP_FPD_HIS);
+        settings.beginGroup(systemSettingCfg.fpdName);
+        settings.setValue(INI_KEY_TRIGGER_MODE, fsc->trigger);
+    }
 }
-
 
 /**
  * @brief SettingCfg::getSystemSettingCfg 获得系统设置的配置信息
@@ -388,161 +346,98 @@ void SettingCfg::construct_default_exposure_opts()
         DEF_EXPOSURE_OPTS_0_VOL, DEF_EXPOSURE_OPTS_0_AMT, DEF_EXPOSURE_OPTS_0_DURA},
     };
 
-    for(qulonglong idx = 0; idx < sizeof(def_exposure_opts)/sizeof(def_exposure_opts[0]); ++idx)
-    {
-        exposureOptsCfg.insert(def_exposure_opts[idx].idx,
-                               &def_exposure_opts[idx]);
-    }
+    for (const auto &item : def_exposure_opts)
+        exposureOptsCfg.insert(item.idx, item);
 }
 
 /**
  * @brief SettingCfg::readBaseConfig 读取data/base.xml文件中的数据
  */
 void SettingCfg::readBaseConfig(){
+    m_baseConfigValid = false;
     QDomDocument doc;
     QFile file("data/base.xml");
-    if (!file.open(QIODevice::ReadOnly))
-         return;
-    if(!doc.setContent(&file)){
-         file.close();
-         return;
+    systemBaseCfg.fpdworkdirMap.clear();
+    fpdBaseCfg.fpdTriggerModeMap.clear();
+    fpdBaseCfg.fpdHostIp.clear();
+    exposureOptsCfg.clear();
+    if (!file.open(QIODevice::ReadOnly) || !doc.setContent(&file)
+            || doc.documentElement().tagName() != "base")
+    {
+        DIY_LOG(LOG_ERROR, "无法读取或解析 data/base.xml，默认选项仅用于显示。");
+        construct_default_exposure_opts();
+        return;
     }
-    file.close();
-    QDomElement root = doc.documentElement();//读取根节点
-    QDomNodeList fpdsList=doc.elementsByTagName("fpds");
-    if(!fpdsList.isEmpty()){
-        systemBaseCfg.fpdworkdirMap.clear();
-        QDomElement fpds=fpdsList.item(0).toElement();
-        QDomNodeList fpdList=fpds.elementsByTagName("fpd");
-        if(!fpdList.isEmpty()){
-            for(int i=0,count=fpdList.count();i<count;i++){
-                QDomNode fpd=fpdList.item(i);
-                QString key=fpd.namedItem("fpdname").toElement().text();
-                QString value=fpd.namedItem("fpdworkdir").toElement().text();
-                systemBaseCfg.fpdworkdirMap.insert(key,value);
-                QString triggerMode=fpd.namedItem("fpdtriggermode").toElement().text();
-                fpdBaseCfg.fpdTriggerModeMap.insert(key,triggerMode.split("/"));
-                QString host_ip = fpd.namedItem(TAG_HOST_IP).toElement().text();
-                fpdBaseCfg.fpdHostIp.insert(key, host_ip);
+    const auto fpds = doc.documentElement().firstChildElement("fpds");
+    for (auto fpd = fpds.firstChildElement("fpd"); !fpd.isNull(); fpd = fpd.nextSiblingElement("fpd"))
+    {
+        const QString name = fpd.firstChildElement("fpdname").text().trimmed();
+        const auto *model = fpdModels.get_fpd_minfo_from_name(name);
+        if (!model || model->sid != FPD_SID_PZM_STATIC)
+            continue;
 
-                //printf("%s\n",key.toStdString().data());
-                //printf("%s\n",value.toStdString().data());
-            }
+        const QString dir = fpd.firstChildElement("fpdworkdir").text().trimmed();
+        const QString ip = fpd.firstChildElement(TAG_HOST_IP).text().trimmed();
+        const QHostAddress address(ip);
+        const QString key = model->configName();
+        QStringList modes;
+        for (const auto &mode : fpd.firstChildElement("fpdtriggermode").text().split('/'))
+        {
+            if (model->trigger_mode_list.value(mode.trimmed(), INVALID_TRIGGER_MODE) == PZM_TRIGGER_MODE_AED)
+                modes << mode.trimmed();
         }
+        if (dir.isEmpty() || modes.isEmpty() || systemBaseCfg.fpdworkdirMap.contains(key)
+                || address.protocol() != QAbstractSocket::IPv4Protocol || address.toString() != ip
+                || address.isMulticast() || address.isLoopback() || address == QHostAddress::AnyIPv4
+                || address == QHostAddress::Broadcast)
+        {
+            DIY_LOG(LOG_WARN, QString("忽略无效或重复的探测器配置 %1").arg(key));
+            continue;
+        }
+
+        systemBaseCfg.fpdworkdirMap.insert(key, dir);
+        fpdBaseCfg.fpdTriggerModeMap.insert(key, modes);
+        fpdBaseCfg.fpdHostIp.insert(key, ip);
     }
+    fpdModels.fill_host_ip_info_from_cfg(fpdBaseCfg.fpdHostIp);
 
     read_exposure_opts_cfg(doc);
 }
 
 void SettingCfg::read_exposure_opts_cfg(QDomDocument &doc)
 {
-#define EXPOSURE_OPT_PTR_TYPE(e) (&((e).type))
-#define EXPOSURE_OPT_PTR_TITLE(e) (&((e).title))
-#define EXPOSURE_OPT_PTR_IDX(e) (&((e).idx))
-#define EXPOSURE_OPT_PTR_VOL(e) (&((e).vol))
-#define EXPOSURE_OPT_PTR_AMT(e) (&((e).amt))
-#define EXPOSURE_OPT_PTR_DURA(e) (&((e).dura))
-
-    clear_exposure_opts_cfg();
-    QDomNodeList exposure_opts = doc.elementsByTagName(TAG_STR_EXPOSURE_OPTS);
-    if(!exposure_opts.isEmpty())
+    const auto opts = doc.documentElement().firstChildElement(TAG_STR_EXPOSURE_OPTS);
+    for (auto opt = opts.firstChildElement(TAG_STR_OPT); !opt.isNull(); opt = opt.nextSiblingElement(TAG_STR_OPT))
     {
-        QDomElement opts = exposure_opts.item(0).toElement();
-        QDomNodeList opt_list = opts.elementsByTagName(TAG_STR_OPT);
-        if(!opt_list.isEmpty())
-        {
-            for(int opt_idx = 0, count = opt_list.count(); opt_idx < count; ++opt_idx)
-            {
-                exposure_opt_item_t* opt_item;
-                opt_item = new exposure_opt_item_t;
-                if(!opt_item)
-                {
-                    DIY_LOG(LOG_ERROR, "new exposure_opt_item_t error!!!!!");
-                    clear_exposure_opts_cfg();
-                    construct_default_exposure_opts();
-                    break;
-                }
-                init_exposure_opt_item(opt_item);
-                read_cfg_helper_t helper[] =
-                {
-                    {TAG_STR_IDX, EXPOSURE_OPT_PTR_IDX(*opt_item)},
-                    {TAG_STR_TYPE, EXPOSURE_OPT_PTR_TYPE(*opt_item)},
-                    {TAG_STR_TITLE, EXPOSURE_OPT_PTR_TITLE(*opt_item)},
-                    {TAG_STR_TUBE_VOL, EXPOSURE_OPT_PTR_VOL(*opt_item)},
-                    {TAG_STR_TUBE_AMT, EXPOSURE_OPT_PTR_AMT(*opt_item)},
-                    {TAG_STR_DURATION, EXPOSURE_OPT_PTR_DURA(*opt_item)},
-                };
+        auto number = [&opt](const char *tag) {
+            bool ok;
+            const int value = opt.firstChildElement(tag).text().toInt(&ok);
+            return ok ? value : -1;
+        };
+        const int type = number(TAG_STR_TYPE);
+        if (type != exposure_opt_type_auto && type != exposure_opt_type_manual)
+            continue;
 
-                QDomNode opt, dom_item;
-                opt = opt_list.item(opt_idx);
-                for(qulonglong h_idx = 0; h_idx < sizeof(helper)/sizeof(helper[0]); ++h_idx)
-                {
-                    dom_item = opt.namedItem(helper[h_idx].key_or_tag);
-                    if(!dom_item.isNull())
-                    {
-                        if(TAG_STR_TITLE == helper[h_idx].key_or_tag)
-                        {
-                            *((QString*)(helper[h_idx].ptr)) = dom_item.toElement().text();
-                        }
-                        else if(TAG_STR_TYPE == helper[h_idx].key_or_tag)
-                        {
-                            *((exposure_opt_type_t*)(helper[h_idx].ptr))
-                                    = (exposure_opt_type_t)(dom_item.toElement().text().toInt());
-                        }
-                        else
-                        {
-                            *((int*)(helper[h_idx].ptr))
-                                    = dom_item.toElement().text().toInt();
-                        }
-                    }
-                    else
-                    {
-                        DIY_LOG(LOG_WARN,
-                                QString("Lack opt item %1 in config file.").arg(helper[h_idx].key_or_tag));
-                    }
-                }
-                if(check_exposure_opt_value(opt_item))
-                {
-                    exposureOptsCfg.insert(opt_item->idx, opt_item);
-                }
-                else
-                {
-                    DIY_LOG(LOG_WARN, "Invalid opt item. Ignored.");
-                    delete opt_item;
-                }
-            }
-            if(0 == exposureOptsCfg.count())
-            {
-                DIY_LOG(LOG_WARN, "No valid opt items in config file, use default opts.");
-                construct_default_exposure_opts();
-            }
-        }
-        else
+        exposure_opt_item_t item = {
+            static_cast<exposure_opt_type_t>(type), opt.firstChildElement(TAG_STR_TITLE).text().trimmed(),
+            number(TAG_STR_IDX), number(TAG_STR_TUBE_VOL), number(TAG_STR_TUBE_AMT), number(TAG_STR_DURATION)
+        };
+        if (!check_exposure_opt_value(item) || exposureOptsCfg.contains(item.idx))
         {
-            //default
-            DIY_LOG(LOG_WARN,
-                    QString("Tag \"%1\" is not found in cfg file. Use default config.")
-                    .arg(TAG_STR_OPT));
-            construct_default_exposure_opts();
+            DIY_LOG(LOG_WARN, "忽略无效或重复的曝光选项。");
+            continue;
         }
+        exposureOptsCfg.insert(item.idx, item);
     }
-    else
+    m_baseConfigValid = !exposureOptsCfg.isEmpty();
+    if (!m_baseConfigValid)
     {
-        //default
-        DIY_LOG(LOG_WARN,
-                QString("Tag \"%1\" is not found in cfg file. Use default config.")
-                .arg(TAG_STR_EXPOSURE_OPTS));
+        DIY_LOG(LOG_WARN, "无有效曝光选项，使用默认值。");
         construct_default_exposure_opts();
     }
-#undef EXPOSURE_OPT_PTR_TYPE
-#undef EXPOSURE_OPT_PTR_TITLE
-#undef EXPOSURE_OPT_PTR_IDX
-#undef EXPOSURE_OPT_PTR_VOL
-#undef EXPOSURE_OPT_PTR_AMT
-#undef EXPOSURE_OPT_PTR_DURA
 }
 
-exposure_opts_t& SettingCfg::getExposureOptsCfg()
+const exposure_opts_t& SettingCfg::getExposureOptsCfg() const
 {
     return exposureOptsCfg;
 }
@@ -586,28 +481,4 @@ QString SettingCfg::fpd_name_ui_to_internal(const QString &name)
     {
         return name;
     }
-}
-
-void SettingCfg::update_fpd_setting_his()
-{
-    QSettings settings(SETTING_CFG_INI , QSettings::IniFormat);
-    settings.beginGroup(INI_GRP_FPD_HIS);
-    settings.beginGroup(systemSettingCfg.fpdName);
-    settings.setValue(INI_KEY_TRIGGER_MODE, fpdSettingCfg.trigger);
-    settings.endGroup();
-    settings.endGroup();
-
-    struct FpdSettingCfg* his;
-    his = new(struct FpdSettingCfg);
-    if(his)
-    {
-        his->trigger = fpdSettingCfg.trigger;
-        m_fpd_settings_his.insert(QString("%1/%2").arg(INI_GRP_FPD_HIS, systemSettingCfg.fpdName),
-                                                       his);
-    }
-}
-
-struct FpdSettingCfg* SettingCfg::get_fpd_his(QString & name)
-{
-    return m_fpd_settings_his.value(QString("%1/%2").arg(INI_GRP_FPD_HIS, name), nullptr);
 }

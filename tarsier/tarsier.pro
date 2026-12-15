@@ -32,7 +32,6 @@ SOURCES += \
     mainwindow.cpp \
     maskwidget.cpp \
     mycontroller.cpp \
-    myfpd.cpp \
     pzm/pzm_fpd.cpp \
     settingcfg.cpp \
     systemsetting.cpp \
@@ -46,7 +45,6 @@ SOURCES += \
 
 HEADERS += \
     ExpoParamSettingdialog.h \
-    IRayInclude.h \
     common_tool_func.h \
     exitsystem.h \
     fpdmodels.h \
@@ -54,23 +52,11 @@ HEADERS += \
     globalapplication.h \
     imagelabel.h \
     imageoperation.h \
-    include/IRayAttrDef.h \
-    include/IRayCmdDef.h \
-    include/IRayCommon.h \
-    include/IRayEnumDef.h \
-    include/IRayErrDef.h \
-    include/IRayEventDef.h \
-    include/IRayFpdSys.h \
-    include/IRayFpdSysEx.h \
-    include/IRayImage.h \
-    include/IRayVariant.h \
-    include/TiffParser.h \
     logger.h \
     lowbatterywarning.h \
     mainwindow.h \
     maskwidget.h \
     mycontroller.h \
-    myfpd.h \
     pzm/pzm_fpd.h \
     pzm/sdk_4.1.16/ComApi/NetCom.h \
     settingcfg.h \
