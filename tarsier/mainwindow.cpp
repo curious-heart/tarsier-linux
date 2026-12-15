@@ -8,7 +8,6 @@
 #include "settingcfg.h"
 #include "maskwidget.h"
 #include "common_tool_func.h"
-#include "imageoperation.h"
 #include <QSaveFile>
 #include <QCloseEvent>
 #include <QHBoxLayout>
@@ -177,7 +176,6 @@ MainWindow::MainWindow(QWidget *parent)
     if (m_curr_fpd_model && !QFile::exists(pendingPath) && !update_fpd_handler_on_new_model(m_curr_fpd_model))
         m_curr_fpd_model = nullptr;
 
-    imageOperation=new ImageOperation(this);
     readExposureStatusTimer = new QTimer(this);
     exposureDeadline = new QTimer(this);
     exposureDeadline->setObjectName("exposureDeadline");
@@ -211,8 +209,6 @@ MainWindow::MainWindow(QWidget *parent)
     m_pzm_conn_timer = new QTimer(this);
     m_pzm_conn_timer->setSingleShot(true);
 
-    showImg=new QImage();
-    //showImgTemp=new QImage();
     //    mTCPServer = new QTcpServer();
     //    mTCPSocket=new QTcpSocket();
     mWebSocketServer=new QWebSocketServer("WebSocketServer",QWebSocketServer::NonSecureMode, this);
@@ -242,7 +238,6 @@ MainWindow::~MainWindow()
     }
     delete controller;
     delete pzm_fpd_handler;
-    delete showImg;
     // 其余 QObject 子对象由 Qt 管理。
     delete ui;
 }
@@ -399,8 +394,6 @@ void MainWindow::InitActions(){
     connect(readBatteryLevelTimer, &QTimer::timeout, this, &MainWindow::onReadBatteryLevelTimerOutTime);
     connect(readChargeStateTimer, &QTimer::timeout, this, &MainWindow::onReadChargeStateTimerOutTime);
     connect(m_pzm_conn_timer, &QTimer::timeout, this, &MainWindow::onPzmConnectionTimeout);
-
-    connect(imageOperation,&ImageOperation::imageCreateFinshed,this,&MainWindow::onImageCreateFinshed);
 
     connect(ui->preview,&ImageLabel::imageLoaded,this,&MainWindow::onImageLoaded);
     connect(ui->preview,&ImageLabel::wwwlChanged,this,&MainWindow::onWwwlChanged);
@@ -1377,51 +1370,6 @@ void MainWindow::onReadChargeStateTimerOutTime(){
 }
 
 
-void MainWindow::onImageCreateFinshed(QImage *passedin_img,QString imageNum, ImageOperation::img_op_type_t op_t)
-{
-    DIY_LOG(LOG_INFO, "Enter onImageCreateFinished.");
-    if(!passedin_img)
-    {
-        DIY_LOG(LOG_ERROR, "Passed in a null passedin_img ptr.");
-        return;
-    }
-    DIY_LOG(LOG_INFO, "Now show the image.");
-
-    *showImg=*passedin_img;
-    delete passedin_img; //this is allocted by signal emitter, and we delete here.
-
-    if(showImg->isNull())
-    {
-        DIY_LOG(LOG_ERROR, "This is a null image.");
-    }
-    else
-    {
-        //DIY_LOG(LOG_INFO, "Save and test the image.");
-        //showImg->save("./zzzzzzzzzz.tif");
-    }
-    //QMatrix matrix;
-    QTransform matrix;
-    switch(op_t)
-    {
-        case ImageOperation::IMG_OP_ROTATE_R_90:
-            matrix.rotate(90);
-            break;
-
-        case ImageOperation::IMG_OP_ROTATE_L_90:
-            matrix.rotate(270);
-            break;
-
-        default:
-            break;
-    }
-
-    *showImg = showImg->transformed(matrix, Qt::FastTransformation);
-    ui->preview->loadImage(*showImg, imageNum, false, antiColorButton->isChecked());
-    // brightSlider->setValue(0);
-    // contrastSlider->setValue(0);
-    //ui->ImageNum->setText("SN:" + imageNum);
-}
-
 void MainWindow::on_exitSystem_clicked()
 {
     maskWidget->show();
@@ -1944,7 +1892,6 @@ void MainWindow::clear_preview_area()
     ui->ImageNum->clear();
     ui->saveImage->setEnabled(false);
     ui->saveImage->setStyleSheet("border-image: url(:/images/saveImage-disable.png)");
-    *showImg = QImage();
     ui->preview->loadImage(QImage(), QString(), true);
     show_image_op_info_widgets(false);
 }
@@ -2177,6 +2124,33 @@ QString MainWindow::get_exposure_info_str()
                                  .arg(DrParameters::seconds[ssc.exposureTimeIndex]);
 }
 
+bool MainWindow::recordAndMatchFrame(const FrameTag &tag, const ImageFrame &frame)
+{
+    // 记录最近 8 个不同的原始像素摘要，包括未确认帧。重复帧不刷新顺序。
+    // 内容相同只提示可能重复，内容不同也不能证明物理帧来源。
+    const auto digest = frame.digest();
+    if (recentFrameHashes.contains(digest))
+        return false;
+    recentFrameHashes.append(digest);
+    if (recentFrameHashes.size() > 8)
+        recentFrameHashes.removeFirst();
+
+    return waitingForImage && activeCapture && tag.capture == activeCapture
+            && tag.attempt == connectionAttempt && fpdConnectState == Connected
+            && !detectorResetRequired;
+}
+
+bool MainWindow::showFramePreview(const ImageFrame &frame, const QString &id)
+{
+    const QImage preview = frame.preview();
+    if (preview.isNull())
+        return false;
+
+    // FrameReceiver 已投递到界面线程。ImageLabel 按值持有预览，原图留给 FrameStorage。
+    ui->preview->loadImage(preview, id, false, antiColorButton->isChecked());
+    return true;
+}
+
 void MainWindow::receiveFrame(const FrameTag &tag, const ImageFrame &frame)
 {
     if (frame.isNull())
@@ -2184,18 +2158,7 @@ void MainWindow::receiveFrame(const FrameTag &tag, const ImageFrame &frame)
         DIY_LOG(LOG_ERROR, "PZM 图像尺寸或位深无效，无法创建原图");
         return;
     }
-    const auto digest = frame.digest();
-    // 相同内容只能作为疑似重复的证据，不能用内容不同来证明物理采集归属。
-    const bool duplicate = recentFrameHashes.contains(digest);
-    if (!duplicate)
-    {
-        recentFrameHashes.append(digest);
-        if (recentFrameHashes.size() > 8)
-            recentFrameHashes.removeFirst();
-    }
-    const bool current = waitingForImage && activeCapture && tag.capture == activeCapture
-            && tag.attempt == connectionAttempt && fpdConnectState == Connected
-            && !detectorResetRequired && !duplicate;
+    const bool current = recordAndMatchFrame(tag, frame);
     FrameStorage files(frame, current, tag.parameters, tag.manufacturer, tag.extension);
     const QString id = files.imageId();
     const bool saved = files.save(files.directory());
@@ -2213,13 +2176,12 @@ void MainWindow::receiveFrame(const FrameTag &tag, const ImageFrame &frame)
         unsavedFrame.reset(new FrameStorage(std::move(files)));
         refreshDeviceControls();
     }
-    const QImage preview = frame.preview();
-    if (preview.isNull())
+    // 保存失败时仍显示当前帧，未保存的原图继续阻止下一次操作。
+    if (!showFramePreview(frame, id))
     {
         exposureUncertain(tr("创建图像预览失败"));
         return;
     }
-    emit imageOperation->imageCreateFinshed(new QImage(preview), id, ImageOperation::IMG_OP_NONE);
     waitingForImage = false;
     if (exposureState == ExposureState::AwaitingImage)
         resetExposure();

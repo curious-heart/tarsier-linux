@@ -844,6 +844,49 @@ private slots:
         QVERIFY(expose->isEnabled());
     }
 
+    void frameHistoryAndPreview()
+    {
+        MainWindow window;
+        connectDetector(window);
+        auto *expose = window.findChild<QPushButton *>("exposure");
+        auto *number = window.findChild<QLineEdit *>("ImageNum");
+        auto *preview = window.findChild<ImageLabel *>("preview");
+        QSignalSpy loaded(preview, &ImageLabel::imageLoaded);
+
+        // 等待操作前收到的帧也进入摘要历史，不能因此产生预览。
+        for (int value = 1; value <= 8; ++value)
+            deliverFrame(window, char(value));
+        QCOMPARE(loaded.count(), 0);
+        expose->click();
+        replyStatus(window, 1);
+        replyStatus(window, 0);
+        deliverFrame(window, 1);
+        QVERIFY(!expose->isEnabled());
+        QVERIFY(number->text().isEmpty());
+        QCOMPARE(loaded.count(), 0);
+
+        // 重复的 1 不刷新顺序。第九个不同摘要挤出 1，保留 2。
+        deliverFrame(window, 9);
+        QVERIFY(expose->isEnabled());
+        QCOMPARE(loaded.count(), 1);
+        const auto firstId = number->text();
+        QVERIFY(!firstId.isEmpty());
+        deliverFrame(window, 9);
+        QCOMPARE(number->text(), firstId);
+        QCOMPARE(loaded.count(), 1);
+
+        expose->click();
+        replyStatus(window, 1);
+        replyStatus(window, 0);
+        deliverFrame(window, 2);
+        QVERIFY(!expose->isEnabled());
+        QCOMPARE(loaded.count(), 1);
+        deliverFrame(window, 1);
+        QVERIFY(expose->isEnabled());
+        QCOMPARE(loaded.count(), 2);
+        QVERIFY(!number->text().isEmpty() && number->text() != firstId);
+    }
+
     void previewPixels()
     {
         ImageLabel label;

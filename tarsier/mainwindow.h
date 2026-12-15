@@ -12,7 +12,6 @@
 #include <QLabel>
 #include <QWebSocketServer>
 #include <QLineEdit>
-#include "imageoperation.h"
 #include "lowbatterywarning.h"
 #include "ExpoParamSettingdialog.h"
 #include "fpdmodels.h"
@@ -59,7 +58,6 @@ private slots:
     void onReadVoltmeterAndAmmeterTimerOutTime();
     void onReadBatteryLevelTimerOutTime();
     void onReadChargeStateTimerOutTime();
-    void onImageCreateFinshed(QImage *img,QString imageNum, ImageOperation::img_op_type_t op_t/* = ImageOperation::IMG_OP_ROTATE_R_90*/);
     void on_exitSystem_clicked();
     void onQDialogClosed();
     void on_systemSetting_clicked();
@@ -106,6 +104,8 @@ private:
     void finishFrameSave();
     void closeEvent(QCloseEvent *event) override;
     std::shared_ptr<FrameReceiver> frameReceiver;
+    bool recordAndMatchFrame(const FrameTag &tag, const ImageFrame &frame);
+    bool showFramePreview(const ImageFrame &frame, const QString &id);
     void receiveFrame(const FrameTag &tag, const ImageFrame &frame);
     quint64 activeCapture = 0;
     QList<QByteArray> recentFrameHashes;
@@ -189,9 +189,6 @@ private:
     QTimer * readChargeStateTimer;
     QTimer * m_pzm_conn_timer;
     CPZM_Fpd *pzm_fpd_handler = nullptr;
-    ImageOperation *imageOperation = nullptr;
-    QImage * showImg;
-    //QImage * showImgTemp;
     int voltageList[13]={2500, 3500, 3680, 3700, 3730, 3770, 3790, 3820, 3870, 3930, 4000, 4080, 4200};
     int batteryLevelList[13]={0, 5, 10, 15, 20, 30, 40, 50, 60, 70, 80, 90, 100};
     QPushButton *rotateButton;

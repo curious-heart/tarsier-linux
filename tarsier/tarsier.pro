@@ -27,7 +27,6 @@ SOURCES += \
     fpdsetting.cpp \
     globalapplication.cpp \
     imagelabel.cpp \
-    imageoperation.cpp \
     logger.cpp \
     lowbatterywarning.cpp \
     main.cpp \
@@ -52,7 +51,6 @@ HEADERS += \
     fpdsetting.h \
     globalapplication.h \
     imagelabel.h \
-    imageoperation.h \
     logger.h \
     lowbatterywarning.h \
     mainwindow.h \

@@ -11,10 +11,10 @@ SOURCES += $$PWD/offline_devices.cpp \
     $$app/pzm/pzm_network.cpp \
     $$app/fpdmodels.cpp $$app/fpdsetting.cpp $$app/systemsetting.cpp \
     $$app/settingcfg.cpp $$app/logger.cpp $$app/version_def.cpp \
-    $$app/imagelabel.cpp $$app/imageoperation.cpp $$app/lowbatterywarning.cpp $$app/maskwidget.cpp
+    $$app/imagelabel.cpp $$app/lowbatterywarning.cpp $$app/maskwidget.cpp
 HEADERS += $$app/mainwindow.h $$app/ExpoParamSettingdialog.h $$app/exitsystem.h \
     $$app/fpdsetting.h $$app/systemsetting.h $$app/settingcfg.h $$app/logger.h \
-    $$app/imagelabel.h $$app/imageoperation.h $$app/lowbatterywarning.h $$app/maskwidget.h \
+    $$app/imagelabel.h $$app/lowbatterywarning.h $$app/maskwidget.h \
     $$app/mycontroller.h $$app/pzm/pzm_fpd.h
 FORMS += $$app/mainwindow.ui $$app/ExpoParamSettingdialog.ui $$app/exitsystem.ui \
     $$app/fpdsetting.ui $$app/systemsetting.ui $$app/lowbatterywarning.ui $$app/maskwidget.ui
