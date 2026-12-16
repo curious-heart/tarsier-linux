@@ -1,101 +1,140 @@
 # Tarsier Linux 二次开发指南
 
-面向接手 Linux Demo 的开发人员。先按 [README](../README.md) 构建并完成隔离启动，再按本文定位设备接口、图像处理和可复用模块。
+本文面向自行开发界面、图像处理和存储的合作方。按下文接入 DR 下位机和 PZM 4343Z／3543Z，即可从设置曝光参数、读取电量和状态，一直走到接收内存中的原始像素。完整 Demo 的构建、打包和回归见[后半部分](#release-部署与验收)。
 
-## 运行目录与配置
+## 接入清单
 
-可执行文件所在目录是所有相对路径的根目录。qmake 生成的构建规则通过 `deploy-runtime` 检查运行文件。已有 Makefile 时可用 `make deploy-runtime` 补齐缺失文件。使用 `DESTDIR` 时，以实际可执行文件的输出目录为准。
+| 用途 | 文件或目录 | 如何接入 |
+| --- | --- | --- |
+| 编入 DR | `tarsier/dr/`、`mycontroller.h/.cpp`、`connection_state.h` | `dr.pri` 提供参数转换、寄存器定义和业务层。`MyController` 提供 Modbus RTU／TCP 传输。 |
+| 编入 PZM | `tarsier/pzm/pzm_fpd.h/.cpp`、`pzm_network.cpp`、`pzm_api.h`、`fpdmodels.h/.cpp` | `CPZM_Fpd` 封装连接、在线事件、电量、AED 采集和取图。编译需要 SDK 4.4.1 的 `NetCom.h`。运行时带上 `libComApi.so.1`、`PCConfig.ini` 及按型号配置的校正路径。 |
+| 一并编入的依赖 | `tarsier/settingcfg.h/.cpp`、`common_tool_func.h/.cpp`、`logger.h/.cpp`、`version_def.h/.cpp` | 现有 `MyController` 从 `SettingCfg` 取通信参数，PZM 网卡校验从这里取接口名。沿用 Demo 配置时带上 `data/base.xml` 和 `data/settingCfg.ini`。自有配置和日志系统可在上述入口适配。 |
+| 复用操作保护 | `tarsier/exposure/exposure_coordinator.pri`、`exposure_recovery.h/.cpp` | 协调器跟踪请求、忙闲、等图和操作许可。恢复模块提供未完成记录和只读核对。应用层接设备信号、维护定时器，处理断线及内存图像交付结果。 |
+| 参考接线 | `tarsier/mainwindow.cpp`、`image/frame_receiver.h/.cpp`、`tests/` | 主窗口展示了信号分流和生命周期管理。`FrameReceiver` 可参考线程切换和所有权处理。原始像素入口是 PZM 图像信号，现有 `ImageFrame` 封装只公开预览和摘要。 |
+| 自行实现 | 界面、图像显示和文件保存 | `ImageLabel`、`FrameStorage`、窗体与资源可从接入工程中省略。获取原始像素无需引入 Qt Widgets、Qt Gui 或 TIFF 插件。 |
 
-| 相对路径 | 用途 |
+### 无界面 qmake 清单
+
+以项目 `.pro` 和保留原结构的 `tarsier/` 同级为例。加入自己的应用入口，使用有事件循环的 `QCoreApplication`。DR 传输、业务模块与协调器在同一线程使用。
+
+```qmake
+TEMPLATE = app
+QT = core network serialbus serialport xml
+CONFIG += console c++11
+device_src = $$PWD/tarsier
+INCLUDEPATH += $$device_src $$device_src/pzm/sdk_4.4.1/ComApi
+
+include($$device_src/dr/dr.pri)
+include($$device_src/exposure/exposure_coordinator.pri)
+
+SOURCES += $$device_src/mycontroller.cpp \
+           $$device_src/settingcfg.cpp \
+           $$device_src/common_tool_func.cpp \
+           $$device_src/logger.cpp \
+           $$device_src/version_def.cpp \
+           $$device_src/fpdmodels.cpp \
+           $$device_src/pzm/pzm_fpd.cpp \
+           $$device_src/pzm/pzm_network.cpp \
+           $$device_src/exposure/exposure_recovery.cpp
+
+HEADERS += $$device_src/mycontroller.h \
+           $$device_src/settingcfg.h \
+           $$device_src/logger.h \
+           $$device_src/pzm/pzm_fpd.h
+```
+
+## 从设置参数到收到内存图像
+
+### 1. 连接 DR 并设置曝光参数
+
+1. 在 `SettingCfg::getSystemSettingCfg()` 中设置串口、站号、波特率等通信参数。接好 `MyController` 的状态、读取和写入信号，再调用 `ConnectionController()`。等到 `modbusStateChanged(Connected)` 后，应用先读取操作状态（寄存器 `11`）确认空闲。
+2. 以管电压（kV）、电流设定原值、时间档位构造 `DrParameters`，调用 `DrController::synchronizeParameters(parameters, station)`。模块写入 `5～7`。把参数写回复交给 `processParameterReply()`，等待 `parameterSyncSucceeded()` 后才标记参数已确认。调用返回 `true` 表示请求已受理，实际输出需另行核实。
+3. 常规读取结果交给 `processMonitoringReply()`。恢复核对和曝光状态读取应先按请求编号分流。发送关键请求前登记编号，因为完成信号可能同步发出。参数变更或曝光开始时暂停常规监测，条件满足后再恢复。
+
+无界面接线见 [`drRtuWithoutWindow` 和 `drTcpWithoutWindow`](../tests/mycontroller/tst_mycontroller.cpp#L93)。Demo 界面中，预设和「手动设置」都进入 [`MainWindow::applyParameters`](../tarsier/mainwindow.cpp#L1711)，同步完成时在状态栏显示「下位机参数已确认」。
+
+### 2. 读取电量和设备状态
+
+参数确认且 DR 空闲后调用 `DrController::startMonitoring()`，订阅下表信号。若需要曝光时间回读，接收 `durationReadDue` 后按当前操作状态调用 `readDuration()`。
+
+| 读数 | 信号 | Demo 中的位置或刷新时机 |
+| --- | --- | --- |
+| DR 电量百分比（`14`） | `batteryLevelRead` | 「设备电量」。开始监测时立即请求，随后每 60 秒请求一次。 |
+| DR 设备状态（`4`） | `stateRead` | 「设备状态」。每秒请求，显示正常或高温、低温、内部错误、电压低等状态。 |
+| 管电压、管电流（`8～9`）与时间（`7`） | `voltageRead`、`currentRead`、`durationRead` | 参数区的回读值。电压、电流每秒请求，时间按上层条件追加。 |
+| 范围指示（`10`） | `rangeStatusRead` | 范围指示按钮，轮询按需开启。 |
+| PZM 电量 | `CPZM_Fpd::pzm_fpd_batt_level_sig` | 「探测器电量」。SDK 心跳路径提供剩余容量和满容量，Demo 换算成百分比。 |
+
+监测周期见 [`DrController::startMonitoring`](../tarsier/dr/dr_controller.cpp#L173)，界面映射见 [`MainWindow::bindMonitoringDisplay`](../tarsier/mainwindow.cpp#L991)。曝光是否结束由下一步的寄存器 `11` 判断。
+
+### 3. 发起曝光并等待 DR 和 PZM
+
+1. 使用 PZM 时，先接好在线、错误和图像信号，再调用 `connect_to_fpd(model, media)`。型号对象须在连接期间有效。函数返回成功表示 SDK 的 Open 成功，以本次连接的 `EVENT_LINKUP` 确认在线。SDK 同时只允许一个封装实例占用。
+2. 在应用层使用 `ExposureCoordinator::permissions()` 复核设备和参数状态。先用 `ExposureRecovery::markPending()` 建立未完成记录，暂停常规监测，再用 `ExposureCoordinator::begin(id)` 登记请求编号。Demo 通过 `MyController::writeData(ExposureStart, 1, station, {2}, id)` 提交请求。提交成功后仍需等待匹配的写回复。可从 [`MainWindow::requestExposure`](../tarsier/mainwindow.cpp#L696) 对照顺序。
+3. 匹配的写回复交给 `writeReply()`。使用 PZM 时，只有返回 `Accepted` 且存在待采集编号，才冻结本次采集标签并调用 `start_aed_acquiring()`。该调用成功表示 SDK 已受理，之后等待 `EVENT_IMAGEVALID`。仅用 DR 时无需等待图像。参见 [写回复接线](../tarsier/mainwindow.cpp#L476)。
+4. Demo 每 200 ms 尝试读取一次寄存器 `11`，最多一个在途请求。只将匹配的有效状态传给 `observeStatus()`。`0` 表示空闲，非零表示忙。单次操作须先观察到忙再回空闲。使用 PZM 时，DR 回空闲和匹配帧完成都要满足，两者可能先后到达。应用层在完成后处理记录，再恢复监测和下一次操作。断线、无效回复或 30 秒超时走[恢复核对](#恢复核对)。
+
+### 4. 把原始像素交给应用
+
+`CPZM_Fpd::FuncImageCallBack` 收到 `EVENT_IMAGEVALID` 后，先用 `COM_GetImageMode` 取宽、高和位深，再用 `COM_GetImage` 把数据写入堆数组，通过 `pzm_fpd_img_received_sig` 交付。该信号只接一个 `Qt::DirectConnection` 接收者，由它在 SDK 回调线程立即接管数组。应用在自己的线程消费图像。
+
+以下是内存交付的接线片段。`detector` 是现有 `CPZM_Fpd`，`receiver` 是应用线程上的 `QObject`。应用提供 `snapshotCaptureTag`，在锁内复制当前连接代次与采集编号。`onFrame` 在目标线程核对标签后接收共享像素与尺寸。
+
+```cpp
+QObject::connect(&detector, &CPZM_Fpd::pzm_fpd_img_received_sig, &receiver,
+    [&receiver, snapshotCaptureTag, onFrame](char *data, int width, int height, int bits) {
+        const std::shared_ptr<const char> pixels(data, std::default_delete<char[]>());
+        const auto tag = snapshotCaptureTag();
+        QMetaObject::invokeMethod(&receiver, [onFrame, tag, pixels, width, height, bits] {
+            onFrame(tag, pixels, width, height, bits);
+        }, Qt::QueuedConnection);
+    }, Qt::DirectConnection);
+```
+
+- **帧交付**　应用按值持有 `pixels`，直到处理完成。当前按紧密排列的 8 或 16 位灰度容器解释。`width × height × (bits / 8)` 是应用计算的预期长度。实际行跨度、字节序、`usPix` 含义和 SDK 写入长度需由厂商或实机核对。
+- **帧归属**　回调中的标签是应用快照。用连接代次与采集编号过滤旧帧。若沿用 `recordAndMatchFrame()`，同时提供原始像素摘要做重复检测。标签和摘要无法证明物理帧来源。应用确认匹配帧已在内存接收后，可将其作为自己的 `finishFrame()` 时机。Demo 在预览成功后调用。
+- **关闭连接**　先停止接收新投递、作废本次采集标签，再从设备所属线程调用 `disconnect_from_fpd()`。保留直接接收者和目标对象，直到 SDK 回调排空。SDK 线程上的直接回调只做接管、标记和投递，断开或销毁在所属线程进行。
+
+源码参见 [SDK 取图](../tarsier/pzm/pzm_fpd.cpp#L226)、[Demo 图像信号接线](../tarsier/mainwindow.cpp#L1153) 和 [FrameReceiver](../tarsier/image/frame_receiver.cpp)。可分别对照[无界面 DR 测试](../tests/mycontroller/tst_mycontroller.cpp#L93)、[操作协调器测试](../tests/exposurecoordinator/tst_exposurecoordinator.cpp#L10)和[模拟 PZM 取图测试](../tests/pzmlifecycle/tst_pzmlifecycle.cpp#L169)。
+
+### Demo 的显示和保存对照
+
+Demo 的 `receiveFrame()` 核对帧归属，先尝试自动保存原始 AOF 和 TIFF 到 `captures/<日期>/`，再用独立灰度预览更新 `ImageLabel`。未确认帧隔离到 `unconfirmed/`。普通「保存图片」将 `ImageLabel` 持有的图像导出为 TIFF。自动保存失败时，可重试或另存原图。参见 [接帧](../tarsier/mainwindow.cpp#L1821)、[原图保存](../tarsier/image/frame_storage.cpp)和[手动保存](../tarsier/mainwindow.cpp#L1291)。
+
+## 配置与协议参考
+
+### 运行配置
+
+沿用 Demo 时，在初次使用 `SettingCfg` 前确定应用工作目录。配置和 SDK 路径以工作目录为基准，Demo 启动时将其设为可执行文件所在目录。SDK 路径由 `fpdmodels.cpp` 提供，可按目标项目调整。完整 Demo 构建会通过 `deploy-runtime` 补齐缺失的配置和 SDK 文件并保留已有配置。
+
+| 配置位置 | 用途 |
 | --- | --- |
-| `data/base.xml` | 支持型号、主机地址、模式与参数预设。构建只补齐缺失副本。 |
-| `data/settingCfg.ini` | 现场选择、通信参数和用户选项。改动运行副本后重新启动程序。 |
-| `pzm/sdk_4.4.1/PCConfig.ini` | SDK 配置模板，已有副本由现场维护。 |
-| `pzm/sdk_4.4.1/ComApi/x64/libComApi.so.1` | 工程加载的 SDK 库。构建会补齐或替换为源码对应版本。 |
-| `data/.exposure-pending` | 未完成操作保护记录。更换运行目录时应核对原目录记录与对应配置。 |
-| `captures/`、`tarsier_log/` | 原图、未确认图像和日志。 |
-| `pzm/tpl_path/`、`pzm/img_path/`、`work_dir/` | SDK 模板、SDK 图像及型号工作目录。 |
+| `data/base.xml` | 型号、主机 IPv4、触发模式和曝光预设。 |
+| `[System] hvCtrlIntfName`、`[RtuSerial]` | RTU 接口、站号和串口参数。`NIC` 表示 Modbus TCP，地址和端口来自 `[Mb_TCP]`。 |
+| `[Fpd]` | `fpdName` 可为 `PZM4343Z`、`PZM3543Z` 或 `None`。默认 `connectMedia=Ethernet`，`interfaceName` 留空时要求唯一匹配。 |
+| `pzm/sdk_4.4.1/` | SDK 配置 `PCConfig.ini` 和 `ComApi/x64/libComApi.so.1`。SDK 日志与校正路径应可用。 |
+| `data/.exposure-pending` 与 `captures/` | 前者是未完成操作记录，后者是 Demo 的原图目录。迁移运行目录前核对记录、配置和需要保留的数据。 |
 
-普通 `make clean` 保留运行数据。删除整个构建目录前，备份其中仍需保留的配置、记录、校正数据及图像。运行数据、凭据和完整现场日志留在版本管理之外。
-
-### 下位机与探测器
-
-| INI 组和键 | 配置方法 |
-| --- | --- |
-| `[System] hvCtrlIntfName` | RTU 优先在界面选择系统枚举到的串口。工程识别已枚举的短名或设备路径。确认普通用户有读写权限且串口未被占用。选择 `NIC` 使用 Modbus TCP。 |
-| `[RtuSerial]` | 串口参数模板为 9600、8N1，`serverAddress=1`，`timeout=1000`（毫秒）。站号和超时字段也用于 TCP。有效站号为 1–247。 |
-| `[Mb_TCP] IP_Addr, TCP_Port` | 使用现场下位机的规范 IPv4 字符串和端口。选择 RTU 时不使用该 TCP 地址。 |
-| `[Fpd] fpdName, trigger` | 系统设置明确选择 4343Z、3543Z 或“无”，对应 `PZM4343Z`、`PZM3543Z` 和 `None`。PZM Demo 使用 AED，型号可用模式见 `base.xml`。 |
-| `[Fpd] connectMedia, interfaceName` | 默认使用 `Ethernet`，无线需显式设置 `Wi-Fi`。升级时保留已有运行配置，有线现场沿用旧配置时应将 `Wi-Fi` 改为 `Ethernet`。网卡名可填现场名称，留空时要求唯一匹配。 |
-| `[UserSettings] currExposureOpt` | 选项键来自 `base.xml`。手动参数使用 `[RtuSerial]` 中的 `tubeVol`、`tubeAmt`、`exposureTimeIndex`，通过界面确认。 |
-
-两款 PZM 的默认 `host_ip` 均为 `192.168.11.252`，表示**本机**静态 IPv4。应用在连接前检查网卡介质、启用状态、链路、本机地址和匹配唯一性。应用校验通过后，实际通信接口仍取决于系统路由和 SDK。若现场已知探测器单播地址，可用 [check_route.py](../tests/pzmroute/check_route.py) 只读查询系统选源及出口，参数顺序为接口名、本机 IPv4、探测器 IPv4。现场核对方法见[环境记录](../00.proj-works/01-environment.md#阶段-63-pzm-多网卡和路由)。
-
-## DR 通信、参数与恢复
-
-### 从连接跟到参数确认
-
-1. `MainWindow::bindDrController` 绑定传输和业务信号。`ConnectionControllerAndSetting` 检查配置和未完成记录，`MyController::ConnectionController` 创建相应的 Modbus 客户端。
-2. 首次连接收到明确空闲状态后，`MainWindow::initializeController` 交给 `DrController::synchronizeParameters`。收到三个匹配写回显后，才确认本批参数并启动常规监测。回显只证明写入回复符合预期，实际输出仍需现场证据。
-3. 上层先分配非零请求编号并登记，再调用传输接口，因为回复可能同步发出。关键请求使用同一编号序列，重连后仍继续分配。传输层另有连接代次，用于丢弃旧会话回复。写入和 RTU 读取均禁用自动重试，只有 TCP 无编号后台读可使用配置重试次数。
-
-源码见 [mainwindow.cpp](../tarsier/mainwindow.cpp)、[mycontroller.cpp](../tarsier/mycontroller.cpp) 和 [dr_controller.h](../tarsier/dr/dr_controller.h)。
+两款 PZM 默认使用本机 IPv4 `192.168.11.252`。主机静态地址由现场预设。应用只读核对介质、链路和地址，实际通信出口取决于系统路由和 SDK。单播路径可用 [`check_route.py`](../tests/pzmroute/check_route.py) 核对。
 
 ### 寄存器与单位
 
-地址采用 Qt Modbus 的零基偏移，对应保持寄存器。表格说明当前 Demo 使用的字段。完整定义及保留地址见 [dr_registers.h](../tarsier/dr/dr_registers.h)。
+地址为 Modbus 保持寄存器的零基偏移。
 
-| 地址 | 在 Demo 中的用途 |
+| 地址 | 用途 |
 | --- | --- |
-| 4 | 设备状态，由 `DrController` 解释。 |
-| 5、6、7 | 管电压设置（kV）、电流设定整数、时间（ms）。 |
-| 8、9 | 管电压、电流回读。 |
-| 10、12 | 范围指示状态和控制。 |
-| 11、13 | 操作状态和操作请求。状态值 0 表示空闲，非零表示忙。 |
-| 14、15 | 电量百分比和兼容路径的电压原值。 |
+| 4 | 设备状态 |
+| 5、6、7 | 管电压设置（kV）、电流设定原值、时间（写入和回读用 ms） |
+| 8、9 | 管电压、电流回读 |
+| 10、12 | 范围指示状态与控制 |
+| 11、13 | 操作忙闲状态与曝光请求 |
+| 14、15 | 电量百分比、兼容路径的电池电压原值 |
 
-`DrParameters` 将时间档位索引 0–16 映射到 500–1300 ms，步长 50 ms。常规回读先按 10 ms 四舍五入再查找档位，恢复使用三项原值的精确比较。电流设定和回读沿用整数，物理单位和倍率待协议或现场确认。参见 [dr_parameters.cpp](../tarsier/dr/dr_parameters.cpp)。
+时间档位索引从 0 至 16，对应 500～1300 ms，每档 50 ms。常规时间回读允许按档位匹配，恢复按三项原值精确比较。电流物理单位和倍率待协议确认。更多定义见 [`dr_registers.h`](../tarsier/dr/dr_registers.h) 与 [`dr_parameters.cpp`](../tarsier/dr/dr_parameters.cpp)。
 
-### 操作许可与异常恢复
+### 恢复核对
 
-- 按钮、按键和 WebSocket 消息都进入 `MainWindow::requestExposure`，先计算许可并持久化未完成记录，再登记写请求。协调器处理写回复、忙闲状态及图像等待。仅收到空闲状态不足以确认一次操作已经结束。
-- 操作状态按 200 ms 周期轮询，最多一个在途状态读取。总期限为 30 秒，超时或断线使在途编号失效。忙闲周期先于写回复结束时，保留异常保护，避免触发迟到的采集请求。
-- 重新核对时匹配原接口配置。记录使用接口文本和站号计算摘要，TCP 另含 IP 和端口。短名与设备路径可能指向同一串口，但记录按原配置文本匹配。串口恢复还需人工确认物理设备。
-- `ReadOnlyCheck` 先查 11，明确空闲后连续读取 5–7。回复缺项、忙态或超时继续锁定并保留记录。完整回复的数值不一致时，由用户手动同步，恢复过程不会自动重写。未保存原图继续限制新操作、参数编辑及普通退出。
-
-源码见 [exposure_coordinator.h](../tarsier/exposure/exposure_coordinator.h) 和 [exposure_recovery.cpp](../tarsier/exposure/exposure_recovery.cpp)。
-
-## PZM 生命周期与图像所有权
-
-### SDK 连接与清理
-
-`MainWindow::update_fpd_handler_on_new_model` 绑定唯一图像接收者。`MainWindow::ConnectionFPD` 开始新连接代次，并调用 `CPZM_Fpd::connect_to_fpd`。封装先只读校验网卡，再加载动态库、解析符号、注册回调和设置工作路径，随后执行 Init、Open 和校正模式设置。Open 期间可能同步回调，在线判断使用当前代次的 `EVENT_LINKUP`。
-
-SDK 静态回调在进程内共享入口，同一时刻只允许一个对象占用 SDK。构造传入的型号数据需在使用期间有效。断开时关闭新回调入口、等待在途回调退出，再按已完成的步骤执行 Close、Uninit 和卸载。封装遇到清理失败时禁止在进程内重新打开 SDK。直接回调中避免同步断开或销毁接收对象，以免等待自身退出。
-
-源码见 [pzm_fpd.h](../tarsier/pzm/pzm_fpd.h)、[pzm_fpd.cpp](../tarsier/pzm/pzm_fpd.cpp) 和 [pzm_network.cpp](../tarsier/pzm/pzm_network.cpp)。
-
-### 图像交付和保存
-
-| 位置 | 职责 |
-| --- | --- |
-| `CPZM_Fpd::FuncImageCallBack` | 读取模式与原始像素，停止本次采集，交付数组。唯一的 `Qt::DirectConnection` 接收者用带 `delete[]` 的共享指针接管。 |
-| `FrameReceiver::post` | 在 SDK 线程复制连接代次、采集编号和参数标签，然后排队到目标线程。排队事件共享持有缓冲。替换接收器或销毁目标前先 detach，直接接收者保留到在途回调排空。 |
-| `MainWindow::receiveFrame` | 在窗口线程核对连接代次、采集编号及像素摘要。匹配只为应用层归属判断提供依据，软件标签和摘要无法证明实际帧来源。未确认图像隔离保存。 |
-| `ImageFrame` 与 `FrameStorage` | 共享原始缓冲，当前按紧密排列的 8 或 16 位灰度容器解释。原始 AOF 不做预览变换，TIFF 保留位深。两种文件独立提交，任一失败则保留当前原图及原编号供重试或另存。 |
-| `ImageFrame::preview` 与 `ImageLabel` | 独立的 16 位预览负责显示、窗宽窗位、旋转和反色，可在更换界面时替换。 |
-
-源码见 [图像模块](../tarsier/image/) 和 [imagelabel.cpp](../tarsier/imagelabel.cpp)。
-
-## 复用模块或替换界面
-
-| 模块 | 构建入口与调用边界 |
-| --- | --- |
-| DR 业务 | qmake 工程包含 [dr.pri](../tarsier/dr/dr.pri)，调用方提供 `MyController` 实现。正式传输还依赖 Qt SerialBus、SerialPort、Network 及 `SettingCfg`。在同一有事件循环的线程创建控制器与业务对象。业务对象由传输对象作为 QObject 父对象管理。 |
-| 操作协调器 | 包含 [exposure_coordinator.pri](../tarsier/exposure/exposure_coordinator.pri)，只需 Qt Core。调用方提供设备状态、请求标识及事件，负责定时器、持久化与 SDK 调用。 |
-| 主窗口集成 | [dashboard_modules.pri](../tarsier/dashboard_modules.pri) 汇合 DR、恢复、协调器及图像模块。设备实现、配置、日志和文件工具另行接入。图像模块使用 Qt Gui 的 QImage，原图存储还需要 TIFF 插件。 |
-
-替换界面时，先按 `MainWindow::bindDrController` 接通信号。读回复先分流恢复和操作轮询，剩余读数交给常规监测。由新界面提供统一的操作入口、恢复确认及原图保存失败的处理入口。窗口控件的启用状态用于展示许可，实际执行前仍应重新判断许可。可从测试中的 `drRtuWithoutWindow`、`drTcpWithoutWindow` 与 `completeCycle` 追踪可复用的调用顺序。参见 [控制器测试](../tests/mycontroller/tst_mycontroller.cpp) 和 [协调器测试](../tests/exposurecoordinator/tst_exposurecoordinator.cpp)。
+异常中断后保留未完成记录，暂停新操作。`ExposureRecovery::ReadOnlyCheck` 在原接口复连后先读 `11`，明确空闲才连续读 `5～7`。接口匹配使用原接口文本和站号，TCP 另含地址和端口，串口仍需现场确认物理设备。忙态、缺项或超时继续保留保护。完整但不匹配时由应用提示人工同步，恢复阶段不自动补写参数。参见[恢复实现](../tarsier/exposure/exposure_recovery.cpp)。
 
 ## Release 部署与验收
 
