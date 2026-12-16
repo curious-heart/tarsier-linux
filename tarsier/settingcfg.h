@@ -57,7 +57,7 @@ struct SystemBaseCfg{
 struct FpdSettingCfg{
     int trigger = INVALID_TRIGGER_MODE;
     QString interfaceName;
-    ip_intf_type_t fpd_conn_media = IP_INTF_WIFI;
+    ip_intf_type_t fpd_conn_media = IP_INTF_ETHERNET;
 };
 struct FpdBaseCfg{
     QMap<QString, QStringList> fpdTriggerModeMap;//探测器与触发模式列表的对应关系

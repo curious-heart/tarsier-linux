@@ -22,7 +22,7 @@ class CPZM_Fpd: public QObject
     Q_OBJECT
 public:
     CPZM_Fpd(QObject *parent = nullptr, fpd_model_info_t* model = nullptr,
-             ip_intf_type_t intf = IP_INTF_WIFI);
+             ip_intf_type_t intf = IP_INTF_ETHERNET);
     ~CPZM_Fpd();
 
     /** 当前对象的加载标记。不能据此判断探测器在线或库已从进程卸载。 */
@@ -30,11 +30,11 @@ public:
 
     /**
      * @brief 校验本机网络，加载库并注册回调，配置路径后执行 Init 和 Open。
-     * @param intf 有线演示传 IP_INTF_ETHERNET，省略时沿用 Wi-Fi 默认值。
+     * @param intf 省略时使用 IP_INTF_ETHERNET，无线连接传 IP_INTF_WIFI。
      * @return true 表示 Open 成功。Demo 还需收到本次连接的 EVENT_LINKUP 才置为在线。
      * Open 期间可能同步回调，应预先接好信号。校正模式设置失败只记录日志。
      */
-    bool connect_to_fpd(fpd_model_info_t* model, ip_intf_type_t intf = IP_INTF_WIFI);
+    bool connect_to_fpd(fpd_model_info_t* model, ip_intf_type_t intf = IP_INTF_ETHERNET);
 
     /**
      * @brief 停止接收新回调，等待在途回调结束，再按已完成步骤关闭 SDK。

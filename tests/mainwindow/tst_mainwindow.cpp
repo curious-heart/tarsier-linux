@@ -482,7 +482,7 @@ private slots:
         QCOMPARE(connections, before);
         QVERIFY(detector->library_loaded());
         QCOMPARE(label->text(), QString("IP:192.168.11.252"));
-        QVERIFY(label->toolTip().contains("wifi0"));
+        QVERIFY(label->toolTip().contains("eth0"));
         QVERIFY(!label->toolTip().contains("核对路由"));
         emit detector->pzm_fpd_comm_sig(EVENT_LINKUP);
         QTRY_VERIFY(window.findChild<QPushButton *>("exposure")->isEnabled());

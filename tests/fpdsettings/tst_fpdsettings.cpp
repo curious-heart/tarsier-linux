@@ -23,6 +23,8 @@ private slots:
         QVERIFY(QDir::setCurrent(sandbox.path()));
         QVERIFY(QDir().mkdir("data"));
         QVERIFY(QFile::copy(ini, "data/settingCfg.ini"));
+        QCOMPARE(QSettings("data/settingCfg.ini", QSettings::IniFormat)
+                         .value("Fpd/connectMedia").toString(), QString("Ethernet"));
 
         // Simulate a machine that still has an older detector list.
         QFile source(xml);
@@ -151,7 +153,7 @@ private slots:
         QVERIFY(cfg.getFpdSettingCfg().interfaceName.isEmpty());
     }
 
-    void invalidMedia()
+    void connectionMedia()
     {
         QSettings ini("data/settingCfg.ini", QSettings::IniFormat);
         ini.setValue("Fpd/fpdName", "PZM4343Z");
@@ -170,6 +172,14 @@ private slots:
         QCOMPARE(cfg.getFpdSettingCfg().fpd_conn_media, IP_INTF_ETHERNET);
         QVERIFY(cfg.selectFpd("3543Z"));
         ini.setValue("Fpd/connectMedia", "Wi-Fi");
+        ini.sync();
+        cfg.readSettingConfig();
+        QCOMPARE(cfg.getFpdSettingCfg().fpd_conn_media, IP_INTF_WIFI);
+        ini.remove("Fpd/connectMedia");
+        ini.sync();
+        cfg.readSettingConfig();
+        QCOMPARE(cfg.getFpdSettingCfg().fpd_conn_media, IP_INTF_ETHERNET);
+        QVERIFY(cfg.selectFpd("3543Z"));
     }
 
     void malformedBaseAndSparseOptions()

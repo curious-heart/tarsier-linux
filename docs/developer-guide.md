@@ -26,7 +26,7 @@
 | `[RtuSerial]` | 串口参数模板为 9600、8N1，`serverAddress=1`，`timeout=1000`（毫秒）。站号和超时字段也用于 TCP。有效站号为 1–247。 |
 | `[Mb_TCP] IP_Addr, TCP_Port` | 使用现场下位机的规范 IPv4 字符串和端口。选择 RTU 时不使用该 TCP 地址。 |
 | `[Fpd] fpdName, trigger` | 系统设置明确选择 4343Z、3543Z 或“无”，对应 `PZM4343Z`、`PZM3543Z` 和 `None`。PZM Demo 使用 AED，型号可用模式见 `base.xml`。 |
-| `[Fpd] connectMedia, interfaceName` | 有线配置用 `Ethernet`，无线用 `Wi-Fi`。网卡名可填现场名称，留空时要求唯一匹配。 |
+| `[Fpd] connectMedia, interfaceName` | 默认使用 `Ethernet`，无线需显式设置 `Wi-Fi`。升级时保留已有运行配置，有线现场沿用旧配置时应将 `Wi-Fi` 改为 `Ethernet`。网卡名可填现场名称，留空时要求唯一匹配。 |
 | `[UserSettings] currExposureOpt` | 选项键来自 `base.xml`。手动参数使用 `[RtuSerial]` 中的 `tubeVol`、`tubeAmt`、`exposureTimeIndex`，通过界面确认。 |
 
 两款 PZM 的默认 `host_ip` 均为 `192.168.11.252`，表示**本机**静态 IPv4。应用在连接前检查网卡介质、启用状态、链路、本机地址和匹配唯一性。应用校验通过后，实际通信接口仍取决于系统路由和 SDK。若现场已知探测器单播地址，可用 [check_route.py](../tests/pzmroute/check_route.py) 只读查询系统选源及出口，参数顺序为接口名、本机 IPv4、探测器 IPv4。现场核对方法见[环境记录](../00.proj-works/01-environment.md#阶段-63-pzm-多网卡和路由)。
@@ -99,7 +99,7 @@ SDK 静态回调在进程内共享入口，同一时刻只允许一个对象占�
 
 ## Release 部署与验收
 
-交付形式为 Linux x86_64 源码 Demo，目标机安装 Qt 5.15.2 Desktop GCC 64bit 后本地编译。构建时会写入 Qt 库搜索路径，换机时应按目标机的 Qt 安装位置重新构建。下列命令从仓库根目录执行，首次部署选用空的 `build/stage8` 目录。
+源码 Demo 使用 Qt 5.15.2 Desktop GCC 64bit 编译。以下开发构建会写入本机 Qt 库搜索路径，免安装交付使用本节末尾的打包脚本。下列命令从仓库根目录执行，首次部署选用空的 `build/stage8` 目录。
 
 ```bash
 (
@@ -154,6 +154,25 @@ bash tests/startup/test-startup.sh stage8
 第一个脚本在临时目录独立构建，检查配置保留、库更新、清理重建和部署副本的加载。第二个脚本使用上面生成的 Release 程序，隔离运行四个启动场景。两者均读取 `TARSIER_QT_ROOT`，默认值为 `$HOME/Qt/5.15.2/gcc_64`。完整回归命令见下节。
 
 现场启动入口为 `build/stage8/full/tarsier/tarsier`。已有有效配置时，启动可能自动连接下位机并在空闲核对后同步参数。升级前先退出应用并处理未保存原图，核对旧运行目录的配置、恢复记录和校正数据。正式运行目录由现场保管。交付源码从版本管理导出，避免携带设备数据或本机配置。
+
+### 打包到未安装 Qt 的工作电脑
+
+在装有 Qt 5.15.2 Desktop GCC 64bit 的开发机上，从仓库根目录运行：
+
+```bash
+./deploy_tarsier.sh build/portable
+```
+
+目标目录必须为空，路径不存在时脚本会创建。Qt 安装在其他位置时，用 `TARSIER_QT_ROOT` 指定 Kit 安装目录。脚本独立构建 Release，生成 `tarsier_release/` 和 `tarsier_release.tar.gz`。包内含程序、初始配置、PZM SDK、Qt 运行库、XCB 平台插件、TIFF 插件和虚拟键盘 QML 资源。初始配置来自源码模板。
+
+把压缩包拷到工作电脑，在普通用户可写的目录中解压并运行：
+
+```bash
+tar -xzf tarsier_release.tar.gz
+./tarsier_release/run_tarsier.sh
+```
+
+启动脚本从包内定位 Qt 库和插件，默认使用 XCB，在 X11 或带 XWayland 的会话里运行。目标机仍需提供兼容的 Linux x86_64 系统库、图形驱动及桌面组件。换发行版或系统版本时，在实际目标机验证启动、TIFF 和触控输入。
 
 ## 完整离线回归
 

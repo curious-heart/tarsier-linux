@@ -19,7 +19,7 @@ bool mkpth_if_not_exists(QString &path)
             && (relative.endsWith("/aof") ? allowRaw : allowTiff) && QDir().mkpath(path);
 }
 QList<FpdNetworkInterface> testInterfaces = {
-    {1, "wifi0", QNetworkInterface::Wifi, QNetworkInterface::IsUp | QNetworkInterface::IsRunning,
+    {1, "eth0", QNetworkInterface::Ethernet, QNetworkInterface::IsUp | QNetworkInterface::IsRunning,
      {"192.168.11.252"}}
 };
 

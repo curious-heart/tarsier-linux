@@ -43,7 +43,7 @@ private slots:
         sdk = Mock();
         model.host_ip = "192.0.2.10";
         SettingCfg::getInstance().getFpdSettingCfg().interfaceName.clear();
-        interfaces = {{3, "wifi0", QNetworkInterface::Wifi,
+        interfaces = {{3, "eth0", QNetworkInterface::Ethernet,
                        QNetworkInterface::IsUp | QNetworkInterface::IsRunning, {model.host_ip}}};
         model.api_lib_pfn = QCoreApplication::applicationDirPath() + "/libMockComApi.so";
         QVERIFY(QFileInfo::exists(model.api_lib_pfn));
@@ -53,11 +53,11 @@ private slots:
     {
         CPZM_Fpd fpd;
         auto &name = SettingCfg::getInstance().getFpdSettingCfg().interfaceName;
-        interfaces.append({4, "wifi1", QNetworkInterface::Wifi, interfaces.first().flags, {model.host_ip}});
+        interfaces.append({4, "eth1", QNetworkInterface::Ethernet, interfaces.first().flags, {model.host_ip}});
         QVERIFY(!fpd.connect_to_fpd(&model));
         QVERIFY(!mockLoaded());
         QCOMPARE(sdk.init, 0);
-        name = "wifi1";
+        name = "eth1";
         QVERIFY(fpd.connect_to_fpd(&model));
         QCOMPARE(fpd.get_fpd_used_if_idx(), 4);
         QCOMPARE(sdk.open, 1);
@@ -70,8 +70,8 @@ private slots:
         QVERIFY(!fpd.pzm_ip_set_ok());
         QCOMPARE(sdk.init, 1);
         QCOMPARE(sdk.open, 1);
-        interfaces.append({7, name, QNetworkInterface::Ethernet, interfaces.first().flags, {model.host_ip}});
-        QVERIFY(fpd.connect_to_fpd(&model, IP_INTF_ETHERNET));
+        interfaces.append({7, name, QNetworkInterface::Wifi, interfaces.first().flags, {model.host_ip}});
+        QVERIFY(fpd.connect_to_fpd(&model, IP_INTF_WIFI));
         QCOMPARE(fpd.get_fpd_used_if_idx(), 7);
         QCOMPARE(sdk.open, 2);
         QVERIFY(fpd.disconnect_from_fpd(&model));

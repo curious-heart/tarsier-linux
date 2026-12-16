@@ -142,7 +142,7 @@ void SettingCfg::readSettingConfig(){
 
     settings.beginGroup("Fpd");
     fpdSettingCfg.interfaceName = settings.value("interfaceName").toString().trimmed();
-    const QString media = settings.value(INI_KEY_CONNECT_MEDIA, INI_KEY_CONNECT_MEDIA_V_WIFI).toString().trimmed();
+    const QString media = settings.value(INI_KEY_CONNECT_MEDIA, INI_KEY_CONNECT_MEDIA_V_ETH).toString().trimmed();
     if (media == INI_KEY_CONNECT_MEDIA_V_WIFI)
         fpdSettingCfg.fpd_conn_media = IP_INTF_WIFI;
     else if (media == INI_KEY_CONNECT_MEDIA_V_ETH)
