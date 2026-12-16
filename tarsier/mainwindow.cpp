@@ -124,6 +124,7 @@ MainWindow::MainWindow(QWidget *parent)
         m_curr_fpd_model = cfg.currentFpdModel();
     controller = new MyController(this);
     drController = new DrController(*controller);
+    recoveryCheck.reset(new ExposureRecovery::ReadOnlyCheck(*controller, *drController));
     maskWidget=new MaskWidget(this);
 
     /*set up exposure manual setting dialog parameters.*/
@@ -196,6 +197,7 @@ MainWindow::~MainWindow()
             pzm_fpd_handler->disconnect_from_fpd(m_curr_fpd_model);
         pzm_fpd_handler->disconnect(this);
     }
+    recoveryCheck.reset();
     delete controller;
     delete pzm_fpd_handler;
     // 其余 QObject 子对象由 Qt 管理。
@@ -519,19 +521,6 @@ void MainWindow::receivedExposureStatus(quint16 status)
         initializeController();
         return;
     }
-    if (exposureState == ExposureState::Verifying)
-    {
-        if (status != 0)
-            exposureUncertain(tr("下位机仍忙"));
-        else
-        {
-            // 新会话只核对，不自动重写参数。保留总超时覆盖第二次读取。
-            parameterReadId = drController->nextRequestId();
-            controller->readData(VoltSet, 3, SettingCfg::getInstance().getSystemSettingCfg().serverAddress,
-                                 parameterReadId);
-        }
-        return;
-    }
     if (status != 0)
     {
         if (exposureState == ExposureState::AwaitingReply)
@@ -584,7 +573,8 @@ void MainWindow::exposureUncertain(const QString &reason)
 {
     readExposureStatusTimer->stop();
     exposureDeadline->stop();
-    exposureWriteId = statusReadId = parameterReadId = 0;
+    exposureWriteId = statusReadId = 0;
+    recoveryCheck->cancel();
     if (waitingForImage && fpdConnectState == Connected)
         detectorResetRequired = true;
     activeCapture = 0;
@@ -885,7 +875,8 @@ void MainWindow::onControllerConnectStateChanged(int state)
     }
     if (state == Connected && exposureState == ExposureState::Verifying)
     {
-        onReadExposureStatusTimerOutTime();
+        if (exposureDeadline->isActive())
+            recoveryCheck->start(SettingCfg::getInstance().getSystemSettingCfg().serverAddress);
         return;
     }
     if (fpdConnectState == ConnectError)
@@ -960,22 +951,34 @@ void MainWindow::onReadControllerDataFinished(QMap<int, quint16> map, quint64 re
     // 恢复核对和操作状态有独立的请求编号与失败处理，优先于常规监测。
     if (controllerConnectState != Connected)
         return;
-    if (requestId && requestId == parameterReadId)
+    if (exposureState == ExposureState::Verifying)
     {
-        parameterReadId = 0;
-        if (map.size() != 3 || !map.contains(VoltSet) || !map.contains(FilamentSet) || !map.contains(ExposureTime))
+        using Result = ExposureRecovery::ReadOnlyCheck::Result;
+        const auto result = recoveryCheck->processReply(map, requestId,
+                                                        SettingCfg::getInstance().getSystemSettingCfg());
+        switch (result)
         {
+        case Result::Unrelated:
+            break;
+        case Result::ReadingParameters:
+            return;
+        case Result::StatusError:
+            exposureUncertain(tr("读取下位机状态失败"));
+            return;
+        case Result::Busy:
+            exposureUncertain(tr("下位机仍忙"));
+            return;
+        case Result::ParameterError:
             exposureUncertain(tr("无法核对下位机参数"));
             return;
-        }
-        const auto &cfg = SettingCfg::getInstance().getSystemSettingCfg();
-        const DrParameters expected{cfg.tubeVol, cfg.tubeAmt, cfg.exposureTimeIndex};
-        parametersConfirmed = expected.matchesRecovery(map);
-        resetExposure();
-        if (exposureState != ExposureState::Idle)
+        case Result::Mismatch:
+        case Result::Confirmed:
+            parametersConfirmed = result == Result::Confirmed;
+            resetExposure();
+            if (exposureState == ExposureState::Idle)
+                statusBar()->showMessage(parametersConfirmed ? tr("已核对空闲状态及参数") : tr("参数不一致，请重新同步参数"));
             return;
-        statusBar()->showMessage(parametersConfirmed ? tr("已核对空闲状态及参数") : tr("参数不一致，请重新同步参数"));
-        return;
+        }
     }
     if (requestId && requestId == statusReadId)
     {
@@ -1093,9 +1096,8 @@ void MainWindow::on_range_clicked(){
  */
 void MainWindow::onReadExposureStatusTimerOutTime(){
     // 同时最多一个未完成的状态读取，避免慢链路下排队、乱序。
-    if (statusReadId || parameterReadId || !exposureDeadline->isActive() || controllerConnectState != Connected
-            || (!readExposureStatusTimer->isActive() && exposureState != ExposureState::Verifying
-                && exposureState != ExposureState::CheckingIdle))
+    if (statusReadId || !exposureDeadline->isActive() || controllerConnectState != Connected
+            || (!readExposureStatusTimer->isActive() && exposureState != ExposureState::CheckingIdle))
         return;
     statusReadId = drController->nextRequestId();
     controller->readData(Enm_Controller_Address::ExposureStatus, 1,

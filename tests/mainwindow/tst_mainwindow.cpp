@@ -1109,6 +1109,56 @@ private slots:
         QVERIFY(window.findChild<QPushButton *>("exposure")->isEnabled());
     }
 
+    void readOnlyRecoveryFailures()
+    {
+        MainWindow window;
+        choose(window, "None");
+        auto *controller = window.findChild<MyController *>();
+        auto *verify = window.findChild<QPushButton *>("verifyIdle");
+        auto *expose = window.findChild<QPushButton *>("exposure");
+        expose->click();
+        emit controller->modbusStateChanged(Disconnected);
+        const int before = writes;
+        reads.clear();
+
+        verify->click();
+        emit controller->readDataFinished({{11, 1}}, lastPoll);
+        QCOMPARE(reads.size(), 1);
+        verify->click();
+        emit controller->readDataFinished({{11, 0}, {12, 0}}, lastPoll);
+        QCOMPARE(reads.size(), 2);
+        verify->click();
+        const auto status = lastPoll;
+        emit controller->readDataFinished({{11, 0}}, status);
+        QCOMPARE(reads.size(), 4);
+        QCOMPARE(reads.last().address, 5);
+        QCOMPARE(int(reads.last().count), 3);
+        const auto old = lastParameterRead;
+        QVERIFY(old && old != status);
+        emit controller->readDataFinished({{11, 0}}, status);
+        QCOMPARE(reads.size(), 4);
+        emit controller->readDataFinished({{5, 70}, {6, 3000}, {8, 500}}, old);
+        QVERIFY(verify->isEnabled() && !verify->isHidden());
+        QVERIFY(ExposureRecovery::hasPending());
+
+        verify->click();
+        emit controller->readDataFinished({{11, 0}}, lastPoll);
+        const auto expired = lastParameterRead;
+        window.findChild<QTimer *>("exposureDeadline")->start(30);
+        QTRY_VERIFY(verify->isEnabled() && !verify->isHidden());
+        verify->click();
+        emit controller->readDataFinished({{11, 0}}, lastPoll);
+        QVERIFY(lastParameterRead != expired);
+        emit controller->readDataFinished({{5, 70}, {6, 3000}, {7, 500}}, expired);
+        QVERIFY(ExposureRecovery::hasPending());
+        QVERIFY(!expose->isEnabled());
+        emit controller->readDataFinished({{5, 70}, {6, 3000}, {7, 501}}, lastParameterRead);
+        QVERIFY(window.findChild<QPushButton *>("syncParameters")->isEnabled());
+        QVERIFY(ExposureRecovery::hasPending());
+        QVERIFY(!expose->isEnabled());
+        QCOMPARE(writes, before);
+    }
+
     void resyncFailureKeepsRecovery()
     {
         MainWindow window;

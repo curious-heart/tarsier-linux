@@ -32,6 +32,7 @@ class ImageFrame;
 class FrameStorage;
 class CPZM_Fpd;
 class DrController;
+namespace ExposureRecovery { class ReadOnlyCheck; }
 class MyController;
 class SystemSetting;
 class ExitSystem;
@@ -154,7 +155,7 @@ private:
     bool editingManual = false;
     bool parametersConfirmed = false;
     QString controllerError;
-    quint64 parameterReadId = 0;
+    std::unique_ptr<ExposureRecovery::ReadOnlyCheck> recoveryCheck;
     QPushButton *syncButton;
     bool waitingForImage = false;
     bool detectorResetRequired = false;

@@ -1,5 +1,9 @@
 #include "exposure_recovery.h"
 #include "../settingcfg.h"
+#include "../mycontroller.h"
+#include "../dr/dr_controller.h"
+#include "../dr/dr_parameters.h"
+#include "../dr/dr_registers.h"
 
 #include <QCryptographicHash>
 #include <QFile>
@@ -45,5 +49,53 @@ bool markPending(const SystemSettingCfg &cfg)
     QSaveFile file(pendingPath);
     const auto identity = controllerIdentity(cfg);
     return file.open(QIODevice::WriteOnly) && file.write(identity) == identity.size() && file.commit();
+}
+
+ReadOnlyCheck::ReadOnlyCheck(MyController &transport, DrController &dr)
+    : transport(transport), dr(dr)
+{
+}
+
+void ReadOnlyCheck::start(int station)
+{
+    if (statusId || parametersId)
+        return;
+    statusId = dr.nextRequestId();
+    transport.readData(ExposureStatus, 1, station, statusId);
+}
+
+ReadOnlyCheck::Result ReadOnlyCheck::processReply(const QMap<int, quint16> &values, quint64 id,
+                                                  const SystemSettingCfg &cfg)
+{
+    if (!id)
+        return Result::Unrelated;
+    if (id == statusId)
+    {
+        statusId = 0;
+        if (values.size() != 1 || !values.contains(ExposureStatus))
+            return Result::StatusError;
+        if (values.value(ExposureStatus) != 0)
+            return Result::Busy;
+
+        // 先登记编号，避免同步回复丢失。两次读取共用上层原有期限。
+        parametersId = dr.nextRequestId();
+        transport.readData(VoltSet, 3, cfg.serverAddress, parametersId);
+        return Result::ReadingParameters;
+    }
+    if (id != parametersId)
+        return Result::Unrelated;
+
+    parametersId = 0;
+    // 缺项时仍须重新核对，只有完整但不一致的回复才允许人工同步。
+    if (values.size() != 3 || !values.contains(VoltSet) || !values.contains(FilamentSet)
+            || !values.contains(ExposureTime))
+        return Result::ParameterError;
+    const DrParameters expected{cfg.tubeVol, cfg.tubeAmt, cfg.exposureTimeIndex};
+    return expected.matchesRecovery(values) ? Result::Confirmed : Result::Mismatch;
+}
+
+void ReadOnlyCheck::cancel()
+{
+    statusId = parametersId = 0;
 }
 }

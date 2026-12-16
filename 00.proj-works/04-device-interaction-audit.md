@@ -20,7 +20,7 @@
 | 时间回读 | 基线 `mainwindow.cpp:1453–1493` 通过手动输入处理函数可能重新写三项。当前 onReadControllerDataFinished 对有效变化只更新本地配置和界面，无法匹配时取消确认。 | 可靠性改进。避免将旧值回写。常规回读按最接近的 10 ms 四舍五入（专项二.2 核对原宏后更正），恢复核对则要求原始值相等。 |
 | 操作与状态 | 基线 ControllerExposure、onWriteControllerDataFinished 及 `mainwindow.cpp:1531–1565`，当前 requestExposure、receivedExposureStatus 和写完成处理。13 的操作值保持为 2，11 非零视为忙，回零视为空闲。范围指示仍用 12。 | 正常报文语义保持一致。状态轮询从 1000 ms 改为 200 ms，当前限制同时在途的状态请求并设 30 秒总期限。忙态早于写回复、仅收到空闲、图像晚到均分别处理。实际忙态持续时间和总线负载待确认。 |
 | 超时与重连 | 基线 `mycontroller.cpp:124–125` 全局使用配置重试。当前 readData、writeData、closeSession 按代次隔离，RTU 不重试，只有 TCP 普通后台读可用配置重试。 | 可靠性改进。超时或断线后不自动重放操作，不能把配置中的次数理解为 RTU 自动重发次数。 |
-| 未完成记录 | 二.6.1 后见 `exposure/exposure_recovery.cpp` 的 controllerIdentity 及 `mainwindow.cpp` 的 verifyControllerIdle 和 receivedExposureStatus。新连接先核对 11，再从 5 起连续读取 3 个设定值。 | 新增保护，待确认真实下位机是否支持该连续读及精确回读。模拟通过不能代替固件证据。核对失败保持保护，不自动补写。 |
+| 未完成记录 | 二.6 后见 `exposure/exposure_recovery.cpp` 的 controllerIdentity、ReadOnlyCheck 及 `mainwindow.cpp` 的 verifyControllerIdle、onReadControllerDataFinished。新连接先核对 11，再从 5 起连续读取 3 个设定值。 | 新增保护，待确认真实下位机是否支持该连续读及精确回读。模拟通过不能代替固件证据。核对失败保持保护，不自动补写。 |
 
 ## 2. PZM SDK 和图像
 
