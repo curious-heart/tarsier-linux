@@ -123,7 +123,7 @@ private:
     QString parameterFailureMessage() const;
     void applyParameters(int key, int vol, int amt, int duration);
     void verifyControllerIdle();
-    void initialCheckFailed();
+    void statusCheckFailed(const QString &reason);
     void receivedExposureStatus(quint16 status);
     void exposureUncertain(const QString &reason);
     bool canExpose() const;
@@ -158,7 +158,6 @@ private:
     bool reconnectPending = false;
     using ExposureState = ExposureCoordinator::State;
     ExposureCoordinator exposure;
-    quint64 statusReadId = 0;
     QTimer *exposureDeadline;
     QPushButton *verifyIdleButton;
     quint64 connectionAttempt = 0;

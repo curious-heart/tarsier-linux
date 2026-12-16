@@ -2060,6 +2060,69 @@ private slots:
         QCOMPARE(acquisitions, 1);
     }
 
+    void coordinatorStatusRequests()
+    {
+        ExposureCoordinator operation;
+        QVERIFY(!operation.beginStatusRead(1));
+        operation.checkIdle();
+        QVERIFY(!operation.beginStatusRead(0));
+        QVERIFY(operation.beginStatusRead(1));
+        QVERIFY(!operation.beginStatusRead(2));
+        QVERIFY(!operation.takeStatusReply(0));
+        QVERIFY(!operation.takeStatusReply(2));
+        QVERIFY(!operation.canReadStatus());
+        operation.initialCheckFailed();
+        QVERIFY(!operation.takeStatusReply(1));
+        QVERIFY(!operation.canReadStatus());
+
+        operation.reset();
+        QVERIFY(operation.begin(2));
+        QVERIFY(operation.beginStatusRead(3));
+        QVERIFY(!operation.takeStatusReply(1));
+        QVERIFY(operation.takeStatusReply(3));
+        QVERIFY(!operation.takeStatusReply(3));
+        QCOMPARE(operation.observeStatus(1), ExposureCoordinator::Status::Busy);
+        QVERIFY(operation.beginStatusRead(4));
+        operation.markUncertain();
+        QVERIFY(!operation.takeStatusReply(4));
+        QVERIFY(!operation.canReadStatus());
+        operation.verify();
+        QVERIFY(!operation.beginStatusRead(5));
+        operation.reset();
+        operation.checkIdle();
+        QVERIFY(operation.beginStatusRead(6));
+        QVERIFY(!operation.takeStatusReply(4));
+        QVERIFY(operation.takeStatusReply(6));
+    }
+
+    void invalidOperationStatus()
+    {
+        MainWindow window;
+        choose(window, "None");
+        auto *controller = window.findChild<MyController *>();
+        auto *expose = window.findChild<QPushButton *>("exposure");
+        expose->click();
+        QVERIFY(QMetaObject::invokeMethod(&window, "onReadExposureStatusTimerOutTime"));
+        const auto readId = lastPoll;
+        QVERIFY(readId);
+        emit controller->readDataFinished({{11, 0}, {12, 0}}, readId);
+        QVERIFY(!expose->isEnabled());
+        QVERIFY(!window.findChild<QTimer *>("exposureDeadline")->isActive());
+        QVERIFY(ExposureRecovery::hasPending());
+        auto *verify = window.findChild<QPushButton *>("verifyIdle");
+        QVERIFY(verify->isEnabled() && !verify->isHidden());
+        verify->click();
+        const auto recoveryId = lastPoll;
+        QVERIFY(recoveryId && recoveryId != readId);
+        emit controller->readDataFinished({{11, 0}}, readId);
+        QCOMPARE(lastParameterRead, quint64(0));
+        emit controller->readDataFinished({{11, 0}}, recoveryId);
+        QVERIFY(lastParameterRead);
+        emit controller->readDataFinished({{5, 70}, {6, 3000}, {7, 500}}, lastParameterRead);
+        QVERIFY(expose->isEnabled());
+        QCOMPARE(writes, 4);
+    }
+
     void coordinatorReplyOrder()
     {
         using State = ExposureCoordinator::State;

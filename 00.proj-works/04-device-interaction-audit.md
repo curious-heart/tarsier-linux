@@ -18,7 +18,7 @@
 | 首次同步 | 基线 ConnectionControllerAndSetting 在连接调用返回成功后即提交参数。当前 onControllerConnectStateChanged → receivedExposureStatus → initializeController 先读 11，空闲才写，并逐项核对请求编号、功能码、回显地址和值。 | 可靠性改进。三个写请求按序提交，全部确认后才放行。回显不代表实际输出已达设定值。首次读取失败不写参数。 |
 | 常规状态读取 | 基线 `mainwindow.cpp:1956–1994,2364`，当前 startControllerMonitoring 及各定时槽。4 为设备状态，8 起连读两项，7 回读时间，14 电量，10 范围指示状态。 | 主要地址和周期保持一致。电量启动时读取并每分钟刷新，其余常规监测约一秒，范围状态按需。当前在参数确认后启动，操作期间暂停常规监测。 |
 | 时间回读 | 基线 `mainwindow.cpp:1453–1493` 通过手动输入处理函数可能重新写三项。当前 onReadControllerDataFinished 对有效变化只更新本地配置和界面，无法匹配时取消确认。 | 可靠性改进。避免将旧值回写。常规回读按最接近的 10 ms 四舍五入（专项二.2 核对原宏后更正），恢复核对则要求原始值相等。 |
-| 操作与状态 | 基线 ControllerExposure、onWriteControllerDataFinished 及 `mainwindow.cpp:1531–1565`，二.7.1 后见 MainWindow::requestExposure 和 ExposureCoordinator 的 writeReply、observeStatus。13 的操作值保持为 2，11 非零视为忙，回零视为空闲。范围指示仍用 12。 | 正常报文语义保持一致。状态轮询从 1000 ms 改为 200 ms，当前限制同时在途的状态请求并设 30 秒总期限。忙态早于写回复、仅收到空闲、图像晚到均分别处理。实际忙态持续时间和总线负载待确认。 |
+| 操作与状态 | 基线 ControllerExposure、onWriteControllerDataFinished 及 `mainwindow.cpp:1531–1565`，二.7.3 后见 MainWindow 的 requestExposure、statusCheckFailed 和 ExposureCoordinator 的 writeReply、takeStatusReply、observeStatus。13 的操作值保持为 2，11 非零视为忙，回零视为空闲。范围指示仍用 12。 | 正常报文语义保持一致。状态轮询从 1000 ms 改为 200 ms，当前限制同时在途的状态请求并设 30 秒总期限。忙态早于写回复、仅收到空闲、图像晚到均分别处理。实际忙态持续时间和总线负载待确认。 |
 | 超时与重连 | 基线 `mycontroller.cpp:124–125` 全局使用配置重试。当前 readData、writeData、closeSession 按代次隔离，RTU 不重试，只有 TCP 普通后台读可用配置重试。 | 可靠性改进。超时或断线后不自动重放操作，不能把配置中的次数理解为 RTU 自动重发次数。 |
 | 未完成记录 | 二.6 后见 `exposure/exposure_recovery.cpp` 的 controllerIdentity、ReadOnlyCheck 及 `mainwindow.cpp` 的 verifyControllerIdle、onReadControllerDataFinished。新连接先核对 11，再从 5 起连续读取 3 个设定值。 | 新增保护，待确认真实下位机是否支持该连续读及精确回读。模拟通过不能代替固件证据。核对失败保持保护，不自动补写。 |
 

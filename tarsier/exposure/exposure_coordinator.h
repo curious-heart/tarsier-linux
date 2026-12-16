@@ -17,11 +17,19 @@ public:
 
     State state() const { return current; }
     void checkIdle() { current = State::CheckingIdle; }
-    void initialCheckFailed() { current = State::CheckFailed; }
+    /** 首次只读核对失败后，断开完成前仍禁止操作。 */
+    void initialCheckFailed();
     void verify() { current = State::Verifying; }
     void markUncertain();
     /** 上层完成记录处理或确认首次检查结束后才可恢复空闲。 */
     void reset();
+
+    /** 首次检查和操作轮询共用一个在途编号。恢复核对由 ReadOnlyCheck 单独处理。 */
+    bool canReadStatus() const;
+    /** 提交读取前登记非零编号，允许传输层同步回复。 */
+    bool beginStatusRead(quint64 requestId);
+    /** 只有当前请求可消费一次。回复内容无效也须先消费编号，再按状态处理失败。 */
+    bool takeStatusReply(quint64 requestId);
 
     /** 记录落盘后、提交写入前调用，防止同步回复早于编号登记。 */
     bool begin(quint64 requestId);
@@ -38,7 +46,9 @@ public:
     bool finishFrame(quint64 capture);
 
 private:
+    void invalidateRequests();
     State current = State::Idle;
+    quint64 statusReadId = 0;
     quint64 writeId = 0;
     quint64 captureId = 0;
     QList<QByteArray> recentFrameHashes;

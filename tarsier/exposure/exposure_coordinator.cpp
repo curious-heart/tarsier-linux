@@ -1,17 +1,52 @@
 #include "exposure_coordinator.h"
 
-void ExposureCoordinator::markUncertain()
+void ExposureCoordinator::invalidateRequests()
 {
+    // 只作废本地编号，不能撤回在途操作。跨会话编号仍由 DrController 递增分配。
+    statusReadId = 0;
     writeId = 0;
     captureId = 0;
+}
+
+void ExposureCoordinator::initialCheckFailed()
+{
+    invalidateRequests();
+    current = State::CheckFailed;
+}
+
+void ExposureCoordinator::markUncertain()
+{
+    invalidateRequests();
     current = State::Uncertain;
 }
 
 void ExposureCoordinator::reset()
 {
-    writeId = 0;
-    captureId = 0;
+    invalidateRequests();
     current = State::Idle;
+}
+
+bool ExposureCoordinator::canReadStatus() const
+{
+    return !statusReadId && (current == State::CheckingIdle || current == State::AwaitingReply
+            || current == State::BusyBeforeReply || current == State::AwaitingBusy
+            || current == State::Busy);
+}
+
+bool ExposureCoordinator::beginStatusRead(quint64 requestId)
+{
+    if (!requestId || !canReadStatus())
+        return false;
+    statusReadId = requestId;
+    return true;
+}
+
+bool ExposureCoordinator::takeStatusReply(quint64 requestId)
+{
+    if (!requestId || requestId != statusReadId)
+        return false;
+    statusReadId = 0;
+    return true;
 }
 
 bool ExposureCoordinator::begin(quint64 requestId)

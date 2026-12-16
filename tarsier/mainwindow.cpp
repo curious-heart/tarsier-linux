@@ -150,10 +150,7 @@ MainWindow::MainWindow(QWidget *parent)
     exposureDeadline->setSingleShot(true);
     exposureDeadline->setInterval(30000);
     connect(exposureDeadline, &QTimer::timeout, this, [this]() {
-        if (exposure.state() == ExposureState::CheckingIdle)
-            initialCheckFailed();
-        else
-            exposureUncertain(tr("等待设备状态超时"));
+        statusCheckFailed(tr("等待设备状态超时"));
     });
     verifyIdleButton = new QPushButton(tr("重新核对下位机状态"), this);
     verifyIdleButton->setObjectName("verifyIdle");
@@ -547,8 +544,13 @@ void MainWindow::receivedExposureStatus(quint16 status)
     }
 }
 
-void MainWindow::initialCheckFailed()
+void MainWindow::statusCheckFailed(const QString &reason)
 {
+    if (exposure.state() != ExposureState::CheckingIdle && exposure.state() != ExposureState::CheckFailed)
+    {
+        exposureUncertain(reason);
+        return;
+    }
     // 仅限首次只读核对，确认忙、正在恢复或已经发送请求时仍严格锁定。
     if (ExposureRecovery::hasPending())
     {
@@ -556,7 +558,6 @@ void MainWindow::initialCheckFailed()
         return;
     }
     exposureDeadline->stop();
-    statusReadId = 0;
     parametersConfirmed = false;
     exposure.initialCheckFailed();
     if (controllerConnectState == Connected)
@@ -571,7 +572,6 @@ void MainWindow::exposureUncertain(const QString &reason)
 {
     readExposureStatusTimer->stop();
     exposureDeadline->stop();
-    statusReadId = 0;
     recoveryCheck->cancel();
     if (exposure.pendingCapture() && fpdConnectState == Connected)
         detectorResetRequired = true;
@@ -702,7 +702,6 @@ void MainWindow::resetExposure()
         return;
     }
     exposure.reset();
-    statusReadId = 0;
     exposureDeadline->stop();
     readExposureStatusTimer->stop();
     if (parametersConfirmed && controllerConnectState == Connected)
@@ -844,11 +843,6 @@ void MainWindow::onControllerConnectStateChanged(int state)
     {
         lowBatteryWarning->resetWarning();
         parametersConfirmed = false;
-        if (exposure.state() == ExposureState::CheckingIdle || exposure.state() == ExposureState::CheckFailed)
-        {
-            initialCheckFailed();
-            return;
-        }
         if (exposure.state() == ExposureState::Idle && ExposureRecovery::hasPending())
         {
             exposureUncertain(tr("下位机连接中断，仍有未完成记录"));
@@ -857,7 +851,7 @@ void MainWindow::onControllerConnectStateChanged(int state)
         if (exposure.state() != ExposureState::Idle)
         {
             if (exposure.state() != ExposureState::Uncertain)
-                exposureUncertain(tr("下位机连接中断"));
+                statusCheckFailed(tr("下位机连接中断"));
             else
                 refreshDeviceControls();
             return;
@@ -978,16 +972,10 @@ void MainWindow::onReadControllerDataFinished(QMap<int, quint16> map, quint64 re
             return;
         }
     }
-    if (requestId && requestId == statusReadId)
+    if (exposure.takeStatusReply(requestId))
     {
-        statusReadId = 0;
         if (map.size() != 1 || !map.contains(ExposureStatus))
-        {
-            if (exposure.state() == ExposureState::CheckingIdle)
-                initialCheckFailed();
-            else
-                exposureUncertain(tr("读取下位机状态失败"));
-        }
+            statusCheckFailed(tr("读取下位机状态失败"));
         else
             receivedExposureStatus(map.value(ExposureStatus));
         return;
@@ -1093,13 +1081,15 @@ void MainWindow::on_range_clicked(){
  * @brief MainWindow::onReadExposureStatusTimerOutTime 定时器超时调用读取曝光状态
  */
 void MainWindow::onReadExposureStatusTimerOutTime(){
-    // 同时最多一个未完成的状态读取，避免慢链路下排队、乱序。
-    if (statusReadId || !exposureDeadline->isActive() || controllerConnectState != Connected
-            || (!readExposureStatusTimer->isActive() && exposure.state() != ExposureState::CheckingIdle))
+    // 先检查是否允许轮询，避免慢链路下每次定时器触发都消耗新编号。
+    if (!exposureDeadline->isActive() || controllerConnectState != Connected
+            || (!readExposureStatusTimer->isActive() && exposure.state() != ExposureState::CheckingIdle)
+            || !exposure.canReadStatus())
         return;
-    statusReadId = drController->nextRequestId();
-    controller->readData(Enm_Controller_Address::ExposureStatus, 1,
-                         SettingCfg::getInstance().getSystemSettingCfg().serverAddress, statusReadId);
+    const auto requestId = drController->nextRequestId();
+    if (exposure.beginStatusRead(requestId))
+        controller->readData(Enm_Controller_Address::ExposureStatus, 1,
+                             SettingCfg::getInstance().getSystemSettingCfg().serverAddress, requestId);
 }
 
 
