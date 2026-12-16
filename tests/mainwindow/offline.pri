@@ -23,3 +23,6 @@ RESOURCES += $$app/source.qrc
 SOURCES += $$app/image/image_frame.cpp $$app/image/frame_storage.cpp $$app/image/frame_receiver.cpp
 HEADERS += $$app/image/image_frame.h $$app/image/frame_storage.h $$app/image/frame_receiver.h
 include($$app/dr/dr.pri)
+
+SOURCES += $$app/exposure/exposure_recovery.cpp
+HEADERS += $$app/exposure/exposure_recovery.h

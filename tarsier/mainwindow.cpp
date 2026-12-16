@@ -8,10 +8,10 @@
 #include "settingcfg.h"
 #include "maskwidget.h"
 #include "common_tool_func.h"
-#include <QSaveFile>
+#include <QFile>
 #include <QCloseEvent>
 #include <QHBoxLayout>
-#include <QCryptographicHash>
+#include "exposure/exposure_recovery.h"
 #include "image/frame_receiver.h"
 #include "image/frame_storage.h"
 #include <utility>
@@ -40,42 +40,6 @@ static const int sg_pzm_fpd_connection_time = 30; //30s.
 //static int rangeStatus=0;//范围指示未启动
 //static bool dDriveState;//D盘是否存在
 //static QImage *img=NULL;
-namespace {
-const QString pendingPath = QStringLiteral("data/.exposure-pending");
-
-QByteArray controllerIdentity()
-{
-    const auto &cfg = SettingCfg::getInstance().getSystemSettingCfg();
-    QString endpoint = cfg.hvCtrlIntfName;
-    if (endpoint == gs_hvCtrlIntfName_NIC)
-        endpoint += "/" + cfg.mb_tcp_ip_addr + "/" + QString::number(cfg.mb_tcp_port);
-    endpoint += "/" + QString::number(cfg.serverAddress);
-    return QCryptographicHash::hash(endpoint.toUtf8(), QCryptographicHash::Sha256).toHex();
-}
-
-bool recoveryMatches()
-{
-    QFile file(pendingPath);
-    const auto identity = controllerIdentity();
-    return !file.exists() || (file.open(QIODevice::ReadOnly) && file.size() == identity.size()
-                              && file.readAll() == identity);
-}
-
-bool clearPendingExposure()
-{
-    return !QFile::exists(pendingPath) || (recoveryMatches() && QFile::remove(pendingPath));
-}
-
-bool markExposurePending()
-{
-    if (QFile::exists(pendingPath))
-        return false;
-    QSaveFile file(pendingPath);
-    const auto identity = controllerIdentity();
-    return file.open(QIODevice::WriteOnly) && file.write(identity) == identity.size() && file.commit();
-}
-}
-
 void MainWindow::setupSaveActions()
 {
     // 常驻状态栏，不会被“下位机已空闲”等临时消息覆盖。
@@ -121,7 +85,8 @@ void MainWindow::finishFrameSave()
 {
     unsavedFrame.reset();
     // 保存和设备结束的顺序不固定。若仍在采集或状态未知，交给原状态机清除记录。
-    if (exposureState == ExposureState::Idle && parametersConfirmed && !clearPendingExposure())
+    if (exposureState == ExposureState::Idle && parametersConfirmed
+            && !ExposureRecovery::clearPending(SettingCfg::getInstance().getSystemSettingCfg()))
     {
         exposureUncertain(tr("无法清除未完成记录"));
         return;
@@ -175,7 +140,7 @@ MainWindow::MainWindow(QWidget *parent)
 
     lowBatteryWarning=new LowBatteryWarning(this);
     // 存在未完成记录时，先核对原下位机，再允许初始化探测器。
-    if (m_curr_fpd_model && !QFile::exists(pendingPath) && !update_fpd_handler_on_new_model(m_curr_fpd_model))
+    if (m_curr_fpd_model && !ExposureRecovery::hasPending() && !update_fpd_handler_on_new_model(m_curr_fpd_model))
         m_curr_fpd_model = nullptr;
 
     readExposureStatusTimer = new QTimer(this);
@@ -474,7 +439,7 @@ void MainWindow::loadBrightContrastAdjuster()
 
 bool MainWindow::ConnectionFPD()
 {
-    if (!m_curr_fpd_model || m_curr_fpd_model->sid != FPD_SID_PZM_STATIC || QFile::exists(pendingPath))
+    if (!m_curr_fpd_model || m_curr_fpd_model->sid != FPD_SID_PZM_STATIC || ExposureRecovery::hasPending())
         return false;
     // 带未完成记录重启时，直到用户主动连接才补建探测器对象。
     if (!pzm_fpd_handler && !update_fpd_handler_on_new_model(m_curr_fpd_model))
@@ -598,7 +563,7 @@ void MainWindow::receivedExposureStatus(quint16 status)
 void MainWindow::initialCheckFailed()
 {
     // 仅限首次只读核对，确认忙、正在恢复或已经发送请求时仍严格锁定。
-    if (QFile::exists(pendingPath))
+    if (ExposureRecovery::hasPending())
     {
         exposureUncertain(tr("未完成操作仍需核对"));
         return;
@@ -638,7 +603,7 @@ void MainWindow::verifyControllerIdle()
 {
     if (exposureState != ExposureState::Uncertain || unsavedFrame || detectorResetRequired || fpdConnectState == ConnectError)
         return;
-    if (!recoveryMatches())
+    if (!ExposureRecovery::matches(SettingCfg::getInstance().getSystemSettingCfg()))
     {
         statusBar()->showMessage(tr("未完成记录与当前接口不符，请检查原下位机配置。"));
         return;
@@ -698,7 +663,7 @@ bool MainWindow::canWriteParameters() const
 bool MainWindow::canChangeSettings() const
 {
     return canEditParameters() && fpdConnectState == Disconnected
-            && (!m_curr_fpd_model || !QFile::exists(pendingPath));
+            && (!m_curr_fpd_model || !ExposureRecovery::hasPending());
 }
 
 void MainWindow::refreshDeviceControls()
@@ -723,7 +688,7 @@ void MainWindow::refreshDeviceControls()
     ui->fpdSetting->setStyleSheet(settings && pzm ? "border-image: url(:/images/fpdSetting-able.png)"
                                                   : "border-image: url(:/images/fpdSetting-disable.png)");
     const bool connected = fpdConnectState == Connected;
-    const bool allowConnect = pzm && (connected || !QFile::exists(pendingPath))
+    const bool allowConnect = pzm && (connected || !ExposureRecovery::hasPending())
             && !drController->parameterSyncActive() && !editingManual && !changingSettings && !reconnectPending
             && (controllerConnectState == Connected || controllerConnectState == Disconnected)
             && (exposureState == ExposureState::Idle || (connected && exposureState == ExposureState::Uncertain))
@@ -744,7 +709,8 @@ void MainWindow::refreshDeviceControls()
 void MainWindow::resetExposure()
 {
     // 空闲但参数不一致时，保留记录直到用户重新同步且收到全部确认。
-    if (parametersConfirmed && !unsavedFrame && !clearPendingExposure())
+    if (parametersConfirmed && !unsavedFrame
+            && !ExposureRecovery::clearPending(SettingCfg::getInstance().getSystemSettingCfg()))
     {
         exposureUncertain(tr("无法清除未完成记录"));
         return;
@@ -765,7 +731,7 @@ bool MainWindow::requestExposure()
     if (!canExpose())
         return false;
     // 写入前持久化，进程被强制结束时也必须进入只读恢复流程。
-    if (!markExposurePending())
+    if (!ExposureRecovery::markPending(SettingCfg::getInstance().getSystemSettingCfg()))
     {
         exposureUncertain(tr("无法建立未完成记录，未发送请求"));
         return false;
@@ -895,7 +861,7 @@ void MainWindow::onControllerConnectStateChanged(int state)
             initialCheckFailed();
             return;
         }
-        if (exposureState == ExposureState::Idle && QFile::exists(pendingPath))
+        if (exposureState == ExposureState::Idle && ExposureRecovery::hasPending())
         {
             exposureUncertain(tr("下位机连接中断，仍有未完成记录"));
             return;
@@ -1189,8 +1155,8 @@ void MainWindow::on_systemSetting_clicked()
     changingSettings = true;
     refreshDeviceControls();
     auto *model = cfg.currentFpdModel();
-    const bool recovering = QFile::exists(pendingPath);
-    if ((recovering && !recoveryMatches())
+    const bool recovering = ExposureRecovery::hasPending();
+    if ((recovering && !ExposureRecovery::matches(cfg.getSystemSettingCfg()))
             || (!recovering && model != m_curr_fpd_model && !update_fpd_handler_on_new_model(model)))
     {
         cfg.getSystemSettingCfg() = oldSystem;
@@ -1282,7 +1248,7 @@ int MainWindow::ConnectionControllerAndSetting()
         onErrorOccurred(tr("配置或下位机接口不可用，请重新选择。"));
         return 1;
     }
-    if (QFile::exists(pendingPath))
+    if (ExposureRecovery::hasPending())
     {
         exposureUncertain(tr("上次操作未完成，请核对原下位机状态"));
         return 1;
@@ -1306,7 +1272,7 @@ void MainWindow::initializeController()
 
 void MainWindow::onParameterSyncSucceeded()
 {
-    if (!clearPendingExposure())
+    if (!ExposureRecovery::clearPending(SettingCfg::getInstance().getSystemSettingCfg()))
     {
         exposureUncertain(tr("无法清除未完成记录"));
         return;

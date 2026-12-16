@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <thread>
 #include "mainwindow.h"
+#include "exposure/exposure_recovery.h"
 #include "image/frame_storage.h"
 #include "image/frame_receiver.h"
 #include <limits>
@@ -1133,6 +1134,51 @@ private slots:
         emit controller->readDataFinished({{5, 70}, {6, 3000}, {7, 500}}, lastParameterRead);
         QVERIFY(settings->isEnabled() && expose->isEnabled());
         QVERIFY(!QFile::exists("data/.exposure-pending"));
+    }
+
+    void pendingRecordCompatibility()
+    {
+        SystemSettingCfg cfg;
+        cfg.hvCtrlIntfName = "NIC";
+        cfg.mb_tcp_ip_addr = "127.0.0.1";
+        cfg.mb_tcp_port = 502;
+        cfg.serverAddress = 1;
+        QVERIFY(ExposureRecovery::matches(cfg));
+        QVERIFY(ExposureRecovery::clearPending(cfg));
+        QVERIFY(ExposureRecovery::markPending(cfg));
+        QFile file("data/.exposure-pending");
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        // 独立计算的历史摘要，输入 NIC/127.0.0.1/502/1，无换行。
+        QCOMPARE(file.readAll(), QByteArray("9bcee487b62b65b79849d012ed30a05ff43182bb0643bb3b5a079f85c387aced"));
+        file.close();
+        auto other = cfg;
+        other.mb_tcp_port++;
+        QVERIFY(!ExposureRecovery::markPending(other));
+        QVERIFY(!ExposureRecovery::clearPending(other));
+        other = cfg;
+        other.mb_tcp_ip_addr = "127.0.0.2";
+        QVERIFY(!ExposureRecovery::matches(other));
+        QVERIFY(ExposureRecovery::clearPending(cfg));
+
+        cfg.hvCtrlIntfName = "ttyUSB0";
+        QVERIFY(ExposureRecovery::markPending(cfg));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), QByteArray("778513da221e11140be51a404df33a58e93248efdabc837ddaf806a9b23cdc1f"));
+        file.close();
+        cfg.mb_tcp_port++;
+        QVERIFY(ExposureRecovery::matches(cfg));
+        cfg.serverAddress++;
+        QVERIFY(!ExposureRecovery::clearPending(cfg));
+        cfg.serverAddress--;
+        cfg.hvCtrlIntfName = "/dev/ttyUSB0";
+        QVERIFY(!ExposureRecovery::matches(cfg));
+        cfg.hvCtrlIntfName = "ttyUSB0";
+        QVERIFY(file.open(QIODevice::Append));
+        QCOMPARE(file.write("\n"), qint64(1));
+        file.close();
+        QVERIFY(!ExposureRecovery::matches(cfg));
+        QVERIFY(!ExposureRecovery::clearPending(cfg));
+        QVERIFY(ExposureRecovery::hasPending());
     }
 
     void cannotMarkPending()
