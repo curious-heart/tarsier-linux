@@ -34,6 +34,7 @@ protected:
 
 public slots:
     void OnSelectImage();                   //选择打开图片
+    /** 在界面线程按值接收预览图。载入后发出 imageLoaded，清空时不发出。原图保存由 FrameStorage 负责。 */
     void loadImage(QImage img, QString img_sn = "", bool clear_img = false, bool invert = false);             //载入图片
     void OnZoomInImage();                   //图片放大
     void OnZoomOutImage();                  //图片缩小

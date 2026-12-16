@@ -1,4 +1,4 @@
-QT += testlib serialport serialbus network xml widgets
+QT = core testlib serialport serialbus network xml
 CONFIG += testcase c++11
 TARGET = tst_mycontroller
 app = $$PWD/../../tarsier

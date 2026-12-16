@@ -14,6 +14,7 @@ public:
     ImageFrame(const std::shared_ptr<char> &pixels, int width, int height, int bits);
 
     bool isNull() const { return view.isNull(); }
+    /** 仅计算原始像素的 SHA-256，空帧返回空数组。摘要用于重复检测，不能确认采集归属。 */
     QByteArray digest() const;
     /** 返回独立的 16 位灰度预览，调窗或反色不影响原图保存。 */
     QImage preview() const;

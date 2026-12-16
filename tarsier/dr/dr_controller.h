@@ -19,6 +19,7 @@ class DrController : public QObject
 {
     Q_OBJECT
 public:
+    /** transport 同时作为 QObject 父对象。与传输层在同一有事件循环的线程创建和使用。 */
     explicit DrController(MyController &transport);
 
     /** 所有关键请求共用同一编号序列，重连不重置，0 留给普通后台读。 */

@@ -58,7 +58,7 @@
 | 5　离线启动 | 核对运行目录和虚拟键盘需求。检查启动、退出、设置保存、无设备提示及错误处理。 | 普通用户可启动、保存设置、重启和退出。测试不修改真实网卡、不关机、不访问真实设备。正式程序四项隔离启动检查通过，触控输入待桌面补验。 |
 | 7　图像与探测器验证 | 用已知像素的测试帧检查接收、跨线程传递、显示、窗宽窗位、缩放、旋转、反色及 AOF/TIFF 保存。按型号记录模拟结果。实机补验项包括 Close/Uninit 返回后是否仍有回调、图像 ID 与采集的对应关系、usPix 含义、行跨度及实际写入长度。 | 核对像素值、位深、尺寸、文件长度、连续帧内存释放和写入失败处理。两款型号配置的模拟测试通过，真实面板格式、回调及采集归属均待补验。 |
 | 专项一　[设备交互一致性核对](04-device-interaction-audit.md)（源码对照和专项复测完成） | 对照基线与当前代码，核对 DR 协议、参数与状态语义、PZM 调用及图像处理。 | 逐项记录源码位置、证据和结论，区分保持一致、Linux 必要适配、可靠性改进、待确认差异。 |
-| 专项二　Demo 代码整理 | 沿用现有 UI 和底层封装，理清 DR 业务、SDK 封装、图像处理与主窗口的边界，补齐关键注释。 | 两条流程可独立追踪，说明可复用模块。保留参数确认、会话隔离与未完成操作保护，每次调整后离线回归。 |
+| 专项二　Demo 代码整理（已完成） | 沿用现有 UI 和底层封装，理清 DR 业务、SDK 封装、图像处理与主窗口的边界，补齐关键注释。 | 两条流程可独立追踪，说明可复用模块。保留参数确认、会话隔离与未完成操作保护，每次调整后离线回归。 |
 | 专项三　合作方开发文档 | 编写 README 和二次开发指南，覆盖构建、配置、源码入口、寄存器语义、SDK 生命周期、图像内存管理、故障排查及验证边界。 | 按文档可从干净目录构建，能定位实际文件和函数，并了解如何复用模块和替换 UI。 |
 | 8　清理与部署 | 核对旧 SDK 引用后清理旧文件。整理 Qt 插件、PZM 库、配置、运行目录、权限和部署步骤。 | 在干净目录复现构建与部署，离线回归通过，列出仍需现场验证的事项。 |
 
@@ -78,10 +78,23 @@
 | 二.1 | 独立构建并记录重构前测试结果，梳理覆盖缺口 | 全部 |
 | 二.2 | 从 MainWindow 提取 dr_registers 和 dr_parameters。核对 21 个地址、17 档时间、预设和手动输入。常规回读取整与恢复精确比较分开 | 新增参数测试、mainwindow、mainwindowcontroller |
 | 二.3 | 保留 MyController 和 CPZM_Fpd 接口。注释请求编号、会话代次、回调线程、失败回滚及释放顺序 | mycontroller、pzmapi、pzmlifecycle |
-| 二.4 | 从 FrameFiles、FrameInbox 提取图像存储与接收。缓冲只接管一次，排队前冻结标签。ImageLabel 只处理预览，归属判断留在业务侧 | mainwindow、pzmlifecycle |
+| 二.4 | 从 FrameFiles、FrameInbox 提取 FrameStorage、FrameReceiver 和 ImageFrame。缓冲只接管一次，排队前冻结标签。ImageLabel 只处理预览，归属判断留在业务侧 | mainwindow、pzmlifecycle |
 | 二.5 | DrController 管理参数确认和常规轮询。保留同步完成、乱序回复及断线失效处理，界面只展示结果 | mainwindow、mycontroller、mainwindowcontroller |
 | 二.6 | ExposureRecovery 管理未完成记录。保持原始接口身份、文件格式和只读恢复，人工确认留在界面 | mainwindow、mainwindowcontroller |
-| 二.7 | ExposureCoordinator 统一管理跨设备操作状态。验证忙态先到、迟到图像、超时、未保存原图和多入口限制 | mainwindow、mainwindowcontroller |
+| 二.7 | ExposureCoordinator 统一管理跨设备操作状态。验证忙态先到、迟到图像、超时、未保存原图和多入口限制 | exposurecoordinator、mainwindow、mainwindowcontroller |
 | 二.8 | 核对 UI 依赖、源码入口和接口注释，交接专项三 | 全部及新增测试 |
 
 核心接口使用中文 Doxygen 注释说明调用条件、完成通知、单位、线程和所有权。实现注释解释保护原因。电流单位、固件连读、SDK 选路和帧格式按[专项一](04-device-interaction-audit.md)标明证据边界。
+
+## 专项二交接索引
+
+以下路径相对 `tarsier/`。按调用顺序查找函数即可追踪两条流程。实机证据边界见[专项一核对](04-device-interaction-audit.md)。
+
+| 流程 | 集成入口及后续调用 | 复用时由上层负责 |
+| --- | --- | --- |
+| DR 连接与确认 | `mainwindow.cpp` 的 bindDrController 绑定信号，ConnectionControllerAndSetting 发起连接。首次状态读取确认空闲后，initializeController 将参数提交给 `dr/dr_controller.cpp` 的 synchronizeParameters。 | MyController 读取 SettingCfg。先连接信号，再提交异步请求。全部匹配的回显只确认写入，设备状态另行核对。 |
+| DR 监测与操作 | startControllerMonitoring 启动常规监测。requestExposure 汇合按钮、按键和 WebSocket 请求。onWriteControllerDataFinished 和 onReadControllerDataFinished 分流回复。 | `exposure/exposure_coordinator.h` 定义许可和事件处理结果。调用方维护总超时、连接代次和未保存原图。恢复经 verifyControllerIdle 进入 `exposure/exposure_recovery.cpp` 的 ReadOnlyCheck，保留人工确认。 |
+| PZM 连接与释放 | update_fpd_handler_on_new_model 绑定图像接收器，ConnectionFPD 发起连接。见 `pzm/pzm_network.cpp` 的 checkNetwork 和 `pzm/pzm_fpd.cpp` 的 connect_to_fpd、disconnect_from_fpd。 | 按连接代次处理上线通知。清理时停止向界面投递，保留直接接收者直至在途回调排空。 |
+| PZM 图像 | FuncImageCallBack 交出数组，唯一的直接接收者接管后调用 `image/frame_receiver.cpp` 的 post。窗口线程 receiveFrame 核对归属，FrameStorage 保存原图，ImageFrame::preview 生成独立预览供 ImageLabel 使用。 | 原始缓冲只接管一次。预览和原图分别管理，未确认帧隔离保存。原图保存失败时保留重试、另存和人工放弃入口。 |
+
+`dashboard_modules.pri` 汇合 DR、协调器、恢复及图像代码。独立复用示例见 `tests/mycontroller` 的 drRtuWithoutWindow、drTcpWithoutWindow 和 `tests/exposurecoordinator` 的 completeCycle，测试路径相对仓库根目录。图像模块使用 Qt Gui 的 QImage，存储还依赖文件工具、日志和 TIFF 插件。主窗口保留 Qt Widgets 展示及交互。

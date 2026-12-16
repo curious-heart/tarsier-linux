@@ -102,10 +102,4 @@ runtime_app.target = $(TARGET)
 runtime_app.depends = | deploy-runtime
 QMAKE_EXTRA_TARGETS += runtime runtime_app
 
-SOURCES += image/image_frame.cpp image/frame_storage.cpp image/frame_receiver.cpp
-HEADERS += image/image_frame.h image/frame_storage.h image/frame_receiver.h
-include(dr/dr.pri)
-
-SOURCES += exposure/exposure_recovery.cpp
-HEADERS += exposure/exposure_recovery.h
-include(exposure/exposure_coordinator.pri)
+include(dashboard_modules.pri)

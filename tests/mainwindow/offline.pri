@@ -20,10 +20,4 @@ FORMS += $$app/mainwindow.ui $$app/ExpoParamSettingdialog.ui $$app/exitsystem.ui
     $$app/fpdsetting.ui $$app/systemsetting.ui $$app/lowbatterywarning.ui $$app/maskwidget.ui
 RESOURCES += $$app/source.qrc
 
-SOURCES += $$app/image/image_frame.cpp $$app/image/frame_storage.cpp $$app/image/frame_receiver.cpp
-HEADERS += $$app/image/image_frame.h $$app/image/frame_storage.h $$app/image/frame_receiver.h
-include($$app/dr/dr.pri)
-
-SOURCES += $$app/exposure/exposure_recovery.cpp
-HEADERS += $$app/exposure/exposure_recovery.h
-include($$app/exposure/exposure_coordinator.pri)
+include($$app/dashboard_modules.pri)

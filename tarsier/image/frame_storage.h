@@ -15,7 +15,10 @@ public:
     QString imageId() const { return id; }
     QString directory() const { return originalDirectory; }
 
-    /** AOF 与 TIFF 各自独立提交。任一失败返回 false，保留已成功的文件。 */
+    /**
+     * @brief 在调用线程同步保存。AOF 与 TIFF 各自独立提交，TIFF 需部署对应的 Qt 图像插件。
+     * 任一失败返回 false，保留已成功的文件。重试时须继续持有本对象及其共享原图。
+     */
     bool save(QString destination) const;
 
 private:

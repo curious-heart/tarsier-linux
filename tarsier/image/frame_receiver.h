@@ -26,11 +26,14 @@ struct FrameTag
 class FrameReceiver
 {
 public:
+    /** 在目标线程调用。参数引用仅在本次调用中有效，延后处理须按值复制标签和共享帧。 */
     using Handler = std::function<void(const FrameTag &, const ImageFrame &)>;
 
     FrameReceiver(QObject &target, Handler handler, const QString &manufacturer,
                   const QString &extension);
+    /** 在发起连接前更新代次，清除上一次采集标签。已排队的帧不受影响。 */
     void beginConnection(quint64 attempt);
+    /** 在调用 SDK 采集接口前写入应用编号和参数快照，以覆盖同步回调。 */
     void beginCapture(quint64 capture, const QString &parameters);
 
     /** 可从 SDK 线程调用。调用方先接管数组，入队后由 Qt 事件共享持有缓冲。 */

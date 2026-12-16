@@ -38,8 +38,13 @@ class SystemSetting;
 class ExitSystem;
 class FpdSetting;
 class MaskWidget;
-//class InputMethod;
 
+/**
+ * @brief Demo 的设备与界面集成入口。在窗口线程处理业务，图像直接接收者只接管缓冲并排队。
+ * DR 从 bindDrController、ConnectionControllerAndSetting 和 initializeController 追踪。
+ * PZM 从 update_fpd_handler_on_new_model、ConnectionFPD 和 receiveFrame 追踪。
+ * 替换界面时保留 operationPermissions、requestExposure 和 verifyControllerIdle 的调用约束。
+ */
 class MainWindow : public QMainWindow
 {
     Q_OBJECT
@@ -103,6 +108,7 @@ private:
     void closeEvent(QCloseEvent *event) override;
     std::shared_ptr<FrameReceiver> frameReceiver;
     bool showFramePreview(const ImageFrame &frame, const QString &id);
+    /** 仅在窗口线程处理。未确认帧隔离保存，当前帧保存失败时由 unsavedFrame 保留原图。 */
     void receiveFrame(const FrameTag &tag, const ImageFrame &frame);
     void on_pzm_fpd_fpd_batt_level_sig(int bat_remain, int bat_full);
 
@@ -120,12 +126,14 @@ private:
     void onParameterFailure();
     QString parameterFailureMessage() const;
     void applyParameters(int key, int vol, int amt, int duration);
+    /** 人工核对原设备后重新连接，由 ReadOnlyCheck 只读核对。失败时继续保留未完成记录。 */
     void verifyControllerIdle();
     void statusCheckFailed(const QString &reason);
     void receivedExposureStatus(quint16 status);
     void exposureUncertain(const QString &reason);
     void refreshDeviceControls();
     void reconnectController();
+    /** 按钮、按键及 WebSocket 共用入口。返回 true 仅表示请求已受理，仍须等待状态通知，使用 PZM 时还须等待图像。 */
     bool requestExposure();
     void resetExposure();
     void keyPressEvent(QKeyEvent * k);
