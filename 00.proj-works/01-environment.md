@@ -385,3 +385,22 @@ bash tests/startup/test-startup.sh stage7
 packedFrame 分别选择 PZM4343Z 和 PZM3543Z，每款均从工作线程注入 7×8 的 8 位及 16 位紧密排列梯度帧。逐字节对比 AOF，按行对比 TIFF 解码像素、尺寸和位深，另核对默认反色预览。模拟 SDK 回调独立由 pzmlifecycle 的 images 用例覆盖。以上尺寸仅用于验证奇数宽度与行对齐，不代表真实面板规格。
 
 previewPixels 使用行尾填充、纯色和小范围梯度核对自动及手动窗宽窗位、反色和亮度。previewGeometry 对照离屏绘制和鼠标像素信息。previewLifetime 用 QImage 清理回调核对连续 64 帧替换及清空时的缓冲释放。该检查不覆盖真实 SDK 内存或长时间满分辨率采集。
+
+## 专项二.7.5 协调器独立测试
+
+在仓库根目录执行。复用时在 qmake 工程中包含 `tarsier/exposure/exposure_coordinator.pri`。协调器只依赖 Qt Core，下面的测试另用 Qt Test，无需窗口、配置文件、设备或 SDK。
+
+```bash
+(
+  set -e
+  root="$PWD"
+  mkdir -p build/demo2.7/full/exposurecoordinator
+  cd build/demo2.7/full/exposurecoordinator
+  "$HOME/Qt/5.15.2/gcc_64/bin/qmake" "$root/tests/exposurecoordinator/exposurecoordinator.pro" -spec linux-g++ CONFIG+=debug
+  make -j8
+  ./tst_exposurecoordinator
+  readelf -d tst_exposurecoordinator | grep NEEDED
+)
+```
+
+从 completeCycle 可追踪模拟事件的调用顺序。完整回归从本步起包含八套 Qt 测试，分别为 exposurecoordinator、drparameters、fpdsettings、mainwindow、mycontroller、mainwindowcontroller、pzmapi 和 pzmlifecycle。主窗口中的模拟设备及正式控制器组合测试继续单独运行。

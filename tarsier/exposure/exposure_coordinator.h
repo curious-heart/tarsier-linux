@@ -4,7 +4,13 @@
 #include <QByteArray>
 #include <QList>
 
-/** 主线程中的操作状态。只处理事件顺序，不调用设备、定时器或界面。 */
+/**
+ * @brief 单个操作会话的状态与许可。所有入口在同一线程按事件顺序调用。
+ * 主窗口在界面线程持有实例，复用示例见 tests/exposurecoordinator 的 completeCycle。
+ * 调用方负责设备读写、轮询与总超时、未完成记录及原图保存。请求编号必须非零，
+ * 跨重连不复用。SDK 回调先冻结采集标签，再投递到协调器所属线程。
+ * 协调器同步返回处理结果，只保存编号、状态与摘要，不持有图像或设备对象。
+ */
 class ExposureCoordinator
 {
 public:
@@ -17,6 +23,7 @@ public:
     enum class Status { Unchanged, Busy, StopPolling, WaitForImage, Complete };
 
     enum class Detector { Unselected, None, Pzm };
+    /** 每次求值使用同一时刻的设备和配置快照。None 表示明确选择无探测器。 */
     struct Conditions {
         Enm_Connect_State controller = Disconnected;
         Enm_Connect_State detector = Disconnected;
@@ -33,8 +40,8 @@ public:
     };
 
     struct Permissions {
-        bool devicesReady;
-        bool expose;
+        bool devicesReady;  ///< 写回复时复核设备条件，操作进行中也可能为真。
+        bool expose;        ///< 新操作入口许可，仍须成功创建未完成记录。
         bool editParameters;
         bool writeParameters;
         bool changeSettings;
@@ -47,12 +54,15 @@ public:
     Permissions permissions(const Conditions &conditions) const;
 
     State state() const { return current; }
+    /** 新连接首次只读检查。上层核对状态回复，明确空闲后才可同步参数。 */
     void checkIdle() { current = State::CheckingIdle; }
     /** 首次只读核对失败后，断开完成前仍禁止操作。 */
     void initialCheckFailed();
+    /** 从 Uncertain 开始恢复，原接口及人工确认由调用方处理，回复交给 ReadOnlyCheck。 */
     void verify() { current = State::Verifying; }
+    /** 超时或断线时作废所有在途编号。上层须先检查 pendingCapture() 决定是否要求断开探测器。 */
     void markUncertain();
-    /** 上层完成记录处理或确认首次检查结束后才可恢复空闲。 */
+    /** 上层处理完成后恢复空闲，保留去重历史。未保存原图仍须通过 Conditions 报告。 */
     void reset();
 
     /** 首次检查和操作轮询共用一个在途编号。恢复核对由 ReadOnlyCheck 单独处理。 */
@@ -66,7 +76,7 @@ public:
     bool begin(quint64 requestId);
     /** 仅接收操作写回复。成功还要求设备仍就绪，只有 Accepted 允许进入采集流程。 */
     Reply writeReply(quint64 requestId, WriteResult result);
-    /** 输入已匹配请求编号的操作状态。Complete 仍需上层处理记录后才能解除限制。 */
+    /** 仅输入操作轮询中已匹配编号的状态原值，0 为空闲。Complete 仍需上层处理记录后才能解除限制。 */
     Status observeStatus(quint16 status);
 
     /** 非零表示正在等图。编号来自应用写请求，不能证明 SDK 帧的物理来源。 */
