@@ -32,7 +32,7 @@
 | 回调与掉线 | 两版 reg_pzm_callbacks 的 9 个注册项及对应事件数值一致。基线 FuncBreakCallBack、FuncBreakexCallBack 发出 LINKUP、LINKUPEX，当前发出 LINKDOWN、LINKDOWNEX。 | 可靠性改进。修正基线事件方向错误，当前主窗口断开清理并隔离旧回调。 |
 | 校正、模板、心跳 | 两版 set_cali_mode 的 OFFSET、GAIN、DEFECT 标志及数值一致。install_tpl 仍按序列号查 gain.tpl，缺失时请求 1×1 模板，心跳检查完成情况。 | 正常调用意图保持一致。现版每次连接重置心跳计数，模板设置失败仍可再次检查。已有文件由 SDK 自动加载的假设、异步下载时机和实际校正效果需厂商或现场证据。 |
 | 采集与清理 | 两版 start_aed_acquiring 均在正常写完成后检查 STATUS_IDLE 并调用 COM_AedAcq。当前额外检查打开状态、会话及回复有效性。disconnect_from_fpd 仍先 Close 再 Uninit。 | 可靠性改进。当前先关闭回调入口、等待进行中的回调退出，清理失败禁止进程内再次打开。模拟库不能证明真实库关闭后无迟到回调。 |
-| 图像回调 | 基线 `pzm/pzm_fpd.cpp:390–434`，当前 FuncImageCallBack。均用 GetImageMode、GetImage、Stop，再交付帧。当前仅接受范围内的紧密排列 8/16 位容器，拒绝其他位深。 | 待确认。4.4.1 的 COM_GetImage 只有目标指针参数。usPix 语义、实际字节数、行跨度、字节序和图像归属没有实机证据。不能把 14 位有效数据直接当成已验证的 16 位存储格式。 |
+| 图像回调 | 基线 `pzm/pzm_fpd.cpp:390–434`，当前 FuncImageCallBack。均用 GetImageMode、GetImage、Stop，再交付帧。二.7.2 后应用侧归属判断见 MainWindow::receiveFrame 及 ExposureCoordinator::recordAndMatchFrame。当前仅接受范围内的紧密排列 8/16 位容器，拒绝其他位深。 | 待确认。4.4.1 的 COM_GetImage 只有目标指针参数。usPix 语义、实际字节数、行跨度、字节序和图像归属没有实机证据。不能把 14 位有效数据直接当成已验证的 16 位存储格式。 |
 | 内存及原图 | 基线 `mainwindow.cpp:3060` 起按每像素两字节写 AOF。当前 FrameInbox、receiveFrame、FrameFiles::save 先接管缓冲、冻结上下文并排队，AOF 按实际容器宽度写，TIFF 保留位深。 | 可靠性改进。8 位帧不再按两字节读出；未确认帧隔离，不能以内容哈希证明物理帧来源。原图写入失败保留重试路径。 |
 | 预览 | 当前 `imagelabel.cpp` 的 loadImage、set_def_WWWL、getWWWLImage 和 paintEvent。 | 有意改变显示算法。16 位灰度预览、逐行处理、纯色窗口、反色及坐标变换见阶段 7。显示像素不要求与旧版逐点相同，原图另行核对。 |
 

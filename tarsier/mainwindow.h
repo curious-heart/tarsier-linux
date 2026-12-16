@@ -3,7 +3,6 @@
 
 #include <QMainWindow>
 #include <memory>
-#include <QList>
 #include <QMap>
 #include <QTimer>
 #include <QSlider>
@@ -103,11 +102,8 @@ private:
     void finishFrameSave();
     void closeEvent(QCloseEvent *event) override;
     std::shared_ptr<FrameReceiver> frameReceiver;
-    bool recordAndMatchFrame(const FrameTag &tag, const ImageFrame &frame);
     bool showFramePreview(const ImageFrame &frame, const QString &id);
     void receiveFrame(const FrameTag &tag, const ImageFrame &frame);
-    quint64 activeCapture = 0;
-    QList<QByteArray> recentFrameHashes;
     void on_pzm_fpd_fpd_batt_level_sig(int bat_remain, int bat_full);
 
     void InitActions();
@@ -158,7 +154,6 @@ private:
     QString controllerError;
     std::unique_ptr<ExposureRecovery::ReadOnlyCheck> recoveryCheck;
     QPushButton *syncButton;
-    bool waitingForImage = false;
     bool detectorResetRequired = false;
     bool reconnectPending = false;
     using ExposureState = ExposureCoordinator::State;

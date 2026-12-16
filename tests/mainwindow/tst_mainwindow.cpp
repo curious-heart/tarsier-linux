@@ -2063,50 +2063,104 @@ private slots:
     void coordinatorReplyOrder()
     {
         using State = ExposureCoordinator::State;
+        using WriteResult = ExposureCoordinator::WriteResult;
         using Reply = ExposureCoordinator::Reply;
         using Status = ExposureCoordinator::Status;
         ExposureCoordinator operation;
         QVERIFY(!operation.begin(0));
         QVERIFY(operation.begin(1));
         QVERIFY(!operation.begin(2));
-        QCOMPARE(operation.writeReply(2, false), Reply::Ignored);
-        QCOMPARE(operation.observeStatus(0, false), Status::Unchanged);
-        QCOMPARE(operation.writeReply(1, true), Reply::Accepted);
-        QCOMPARE(operation.writeReply(1, false), Reply::Ignored);
-        QCOMPARE(operation.observeStatus(0, true), Status::Unchanged);
+        QCOMPARE(operation.writeReply(2, WriteResult::Failed), Reply::Ignored);
+        QCOMPARE(operation.observeStatus(0), Status::Unchanged);
+        QCOMPARE(operation.writeReply(1, WriteResult::WithDetector), Reply::Accepted);
+        QCOMPARE(operation.writeReply(1, WriteResult::Failed), Reply::Ignored);
+        QCOMPARE(operation.observeStatus(0), Status::Unchanged);
         QCOMPARE(operation.state(), State::AwaitingBusy);
-        QCOMPARE(operation.observeStatus(2, true), Status::Busy);
-        QCOMPARE(operation.observeStatus(0, true), Status::WaitForImage);
+        QCOMPARE(operation.observeStatus(2), Status::Busy);
+        QCOMPARE(operation.observeStatus(0), Status::WaitForImage);
         QCOMPARE(operation.state(), State::AwaitingImage);
         QVERIFY(!operation.begin(2));
 
         operation.reset();
         QVERIFY(operation.begin(2));
-        QCOMPARE(operation.observeStatus(1, false), Status::Busy);
-        QCOMPARE(operation.observeStatus(1, false), Status::Busy);
-        QCOMPARE(operation.writeReply(2, true), Reply::Accepted);
+        QCOMPARE(operation.observeStatus(1), Status::Busy);
+        QCOMPARE(operation.observeStatus(1), Status::Busy);
+        QCOMPARE(operation.writeReply(2, WriteResult::ControllerOnly), Reply::Accepted);
         QCOMPARE(operation.state(), State::Busy);
-        QCOMPARE(operation.observeStatus(0, false), Status::Complete);
+        QCOMPARE(operation.observeStatus(0), Status::Complete);
         QVERIFY(!operation.begin(3));
     }
 
     void coordinatorLateReply()
     {
+        using WriteResult = ExposureCoordinator::WriteResult;
         using Reply = ExposureCoordinator::Reply;
         using Status = ExposureCoordinator::Status;
         ExposureCoordinator operation;
         QVERIFY(operation.begin(1));
         operation.markUncertain();
-        QCOMPARE(operation.writeReply(1, true), Reply::Ignored);
+        QCOMPARE(operation.writeReply(1, WriteResult::WithDetector), Reply::Ignored);
         QVERIFY(!operation.begin(2));
         operation.reset();
         QVERIFY(operation.begin(2));
-        QCOMPARE(operation.writeReply(1, true), Reply::Ignored);
-        QCOMPARE(operation.observeStatus(1, false), Status::Busy);
-        QCOMPARE(operation.observeStatus(0, false), Status::StopPolling);
-        QCOMPARE(operation.writeReply(2, true), Reply::TooLate);
+        QCOMPARE(operation.writeReply(1, WriteResult::WithDetector), Reply::Ignored);
+        QCOMPARE(operation.observeStatus(1), Status::Busy);
+        QCOMPARE(operation.observeStatus(0), Status::StopPolling);
+        QCOMPARE(operation.writeReply(2, WriteResult::WithDetector), Reply::TooLate);
         QCOMPARE(operation.state(), ExposureCoordinator::State::Uncertain);
-        QCOMPARE(operation.writeReply(2, true), Reply::Ignored);
+        QCOMPARE(operation.writeReply(2, WriteResult::WithDetector), Reply::Ignored);
+    }
+
+    void coordinatorFrameOrder()
+    {
+        using WriteResult = ExposureCoordinator::WriteResult;
+        using Reply = ExposureCoordinator::Reply;
+        using Status = ExposureCoordinator::Status;
+        ExposureCoordinator operation;
+        QVERIFY(operation.begin(1));
+        QCOMPARE(operation.writeReply(1, WriteResult::WithDetector), Reply::Accepted);
+        QCOMPARE(operation.pendingCapture(), quint64(1));
+        QVERIFY(operation.recordAndMatchFrame(1, true, "first"));
+        QVERIFY(!operation.finishFrame(1)); // 先到图，仍须等忙闲周期。
+        QCOMPARE(operation.pendingCapture(), quint64(0));
+        QVERIFY(!operation.recordAndMatchFrame(1, true, "extra"));
+        QCOMPARE(operation.observeStatus(1), Status::Busy);
+        QCOMPARE(operation.observeStatus(0), Status::Complete);
+        operation.reset();
+
+        QVERIFY(operation.begin(2));
+        QCOMPARE(operation.writeReply(2, WriteResult::WithDetector), Reply::Accepted);
+        QCOMPARE(operation.observeStatus(1), Status::Busy);
+        QCOMPARE(operation.observeStatus(0), Status::WaitForImage);
+        QVERIFY(!operation.recordAndMatchFrame(2, true, "first"));
+        QVERIFY(!operation.recordAndMatchFrame(2, true, "extra"));
+        QVERIFY(!operation.recordAndMatchFrame(2, false, "old connection"));
+        QVERIFY(!operation.recordAndMatchFrame(2, true, "old connection"));
+        QVERIFY(!operation.recordAndMatchFrame(1, true, "old capture"));
+        QVERIFY(!operation.finishFrame(1));
+        QCOMPARE(operation.pendingCapture(), quint64(2));
+        QVERIFY(operation.recordAndMatchFrame(2, true, "second"));
+        QVERIFY(operation.finishFrame(2));
+        QVERIFY(!operation.finishFrame(2));
+    }
+
+    void coordinatorCancelledCapture()
+    {
+        ExposureCoordinator operation;
+        QVERIFY(operation.begin(3));
+        QCOMPARE(operation.writeReply(3, ExposureCoordinator::WriteResult::WithDetector),
+                 ExposureCoordinator::Reply::Accepted);
+        operation.markUncertain();
+        QCOMPARE(operation.pendingCapture(), quint64(0));
+        QVERIFY(!operation.recordAndMatchFrame(3, true, "late"));
+        QVERIFY(!operation.finishFrame(3));
+        QCOMPARE(operation.state(), ExposureCoordinator::State::Uncertain);
+        operation.reset();
+        QVERIFY(operation.begin(4));
+        QCOMPARE(operation.writeReply(4, ExposureCoordinator::WriteResult::WithDetector),
+                 ExposureCoordinator::Reply::Accepted);
+        QVERIFY(!operation.recordAndMatchFrame(4, true, "late"));
+        QCOMPARE(operation.pendingCapture(), quint64(4));
     }
 
     void busyBeforeWriteReply()

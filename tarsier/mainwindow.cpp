@@ -484,7 +484,12 @@ void MainWindow::onWriteControllerDataFinished(int cmd_addr, bool ret, quint64 r
     if (cmd_addr != Enm_Controller_Address::ExposureStart)
         return;
     using Reply = ExposureCoordinator::Reply;
-    switch (exposure.writeReply(requestId, ret && devicesReady()))
+    using WriteResult = ExposureCoordinator::WriteResult;
+    auto result = WriteResult::Failed;
+    if (ret && devicesReady())
+        result = m_curr_fpd_model->sid == FPD_SID_PZM_STATIC
+                ? WriteResult::WithDetector : WriteResult::ControllerOnly;
+    switch (exposure.writeReply(requestId, result))
     {
     case Reply::Ignored:
         return;
@@ -497,11 +502,9 @@ void MainWindow::onWriteControllerDataFinished(int cmd_addr, bool ret, quint64 r
     case Reply::Accepted:
         break;
     }
-    if (m_curr_fpd_model->sid == FPD_SID_PZM_STATIC)
+    if (exposure.pendingCapture())
     {
-        waitingForImage = true;
-        activeCapture = requestId;
-        frameReceiver->beginCapture(activeCapture, get_exposure_info_str());
+        frameReceiver->beginCapture(exposure.pendingCapture(), get_exposure_info_str());
         if (!pzm_fpd_handler->start_aed_acquiring())
             exposureUncertain(tr("PZM 采集失败"));
     }
@@ -522,7 +525,7 @@ void MainWindow::receivedExposureStatus(quint16 status)
         return;
     }
     using Status = ExposureCoordinator::Status;
-    switch (exposure.observeStatus(status, waitingForImage))
+    switch (exposure.observeStatus(status))
     {
     case Status::Unchanged:
         return;
@@ -570,10 +573,8 @@ void MainWindow::exposureUncertain(const QString &reason)
     exposureDeadline->stop();
     statusReadId = 0;
     recoveryCheck->cancel();
-    if (waitingForImage && fpdConnectState == Connected)
+    if (exposure.pendingCapture() && fpdConnectState == Connected)
         detectorResetRequired = true;
-    activeCapture = 0;
-    waitingForImage = false;
     exposure.markUncertain();
     drController->stopMonitoring();
     parametersConfirmed = false;
@@ -700,8 +701,6 @@ void MainWindow::resetExposure()
         exposureUncertain(tr("无法清除未完成记录"));
         return;
     }
-    activeCapture = 0;
-    waitingForImage = false;
     exposure.reset();
     statusReadId = 0;
     exposureDeadline->stop();
@@ -1834,22 +1833,6 @@ QString MainWindow::get_exposure_info_str()
                                  .arg(DrParameters::seconds[ssc.exposureTimeIndex]);
 }
 
-bool MainWindow::recordAndMatchFrame(const FrameTag &tag, const ImageFrame &frame)
-{
-    // 记录最近 8 个不同的原始像素摘要，包括未确认帧。重复帧不刷新顺序。
-    // 内容相同只提示可能重复，内容不同也不能证明物理帧来源。
-    const auto digest = frame.digest();
-    if (recentFrameHashes.contains(digest))
-        return false;
-    recentFrameHashes.append(digest);
-    if (recentFrameHashes.size() > 8)
-        recentFrameHashes.removeFirst();
-
-    return waitingForImage && activeCapture && tag.capture == activeCapture
-            && tag.attempt == connectionAttempt && fpdConnectState == Connected
-            && !detectorResetRequired;
-}
-
 bool MainWindow::showFramePreview(const ImageFrame &frame, const QString &id)
 {
     const QImage preview = frame.preview();
@@ -1868,7 +1851,9 @@ void MainWindow::receiveFrame(const FrameTag &tag, const ImageFrame &frame)
         DIY_LOG(LOG_ERROR, "PZM 图像尺寸或位深无效，无法创建原图");
         return;
     }
-    const bool current = recordAndMatchFrame(tag, frame);
+    const bool validConnection = tag.attempt == connectionAttempt && fpdConnectState == Connected
+            && !detectorResetRequired;
+    const bool current = exposure.recordAndMatchFrame(tag.capture, validConnection, frame.digest());
     FrameStorage files(frame, current, tag.parameters, tag.manufacturer, tag.extension);
     const QString id = files.imageId();
     const bool saved = files.save(files.directory());
@@ -1892,8 +1877,7 @@ void MainWindow::receiveFrame(const FrameTag &tag, const ImageFrame &frame)
         exposureUncertain(tr("创建图像预览失败"));
         return;
     }
-    waitingForImage = false;
-    if (exposure.state() == ExposureState::AwaitingImage)
+    if (exposure.finishFrame(tag.capture))
         resetExposure();
 }
 

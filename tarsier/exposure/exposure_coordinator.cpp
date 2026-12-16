@@ -3,12 +3,14 @@
 void ExposureCoordinator::markUncertain()
 {
     writeId = 0;
+    captureId = 0;
     current = State::Uncertain;
 }
 
 void ExposureCoordinator::reset()
 {
     writeId = 0;
+    captureId = 0;
     current = State::Idle;
 }
 
@@ -21,22 +23,24 @@ bool ExposureCoordinator::begin(quint64 requestId)
     return true;
 }
 
-ExposureCoordinator::Reply ExposureCoordinator::writeReply(quint64 requestId, bool success)
+ExposureCoordinator::Reply ExposureCoordinator::writeReply(quint64 requestId, WriteResult result)
 {
     if (!requestId || requestId != writeId)
         return Reply::Ignored;
     writeId = 0;
-    if (!success || current == State::FinishedBeforeReply)
+    if (result == WriteResult::Failed || current == State::FinishedBeforeReply)
     {
         // 忙闲周期已结束时，即使回显成功也不能补发采集。
         markUncertain();
-        return success ? Reply::TooLate : Reply::Failed;
+        return result == WriteResult::Failed ? Reply::Failed : Reply::TooLate;
     }
     current = current == State::BusyBeforeReply ? State::Busy : State::AwaitingBusy;
+    // 采集调用可能同步回调，先确定等待的编号。
+    captureId = result == WriteResult::WithDetector ? requestId : 0;
     return Reply::Accepted;
 }
 
-ExposureCoordinator::Status ExposureCoordinator::observeStatus(quint16 status, bool waitingForImage)
+ExposureCoordinator::Status ExposureCoordinator::observeStatus(quint16 status)
 {
     if (status != 0)
     {
@@ -57,8 +61,29 @@ ExposureCoordinator::Status ExposureCoordinator::observeStatus(quint16 status, b
     }
     if (current != State::Busy)
         return Status::Unchanged;
-    if (!waitingForImage)
+    if (!captureId)
         return Status::Complete;
     current = State::AwaitingImage;
     return Status::WaitForImage;
+}
+
+bool ExposureCoordinator::recordAndMatchFrame(quint64 capture, bool validConnection,
+                                               const QByteArray &digest)
+{
+    // 跨操作保留最近 8 个不同摘要。重复不刷新顺序，迟到帧也参与后续去重。
+    if (recentFrameHashes.contains(digest))
+        return false;
+    recentFrameHashes.append(digest);
+    if (recentFrameHashes.size() > 8)
+        recentFrameHashes.removeFirst();
+
+    return captureId && capture == captureId && validConnection;
+}
+
+bool ExposureCoordinator::finishFrame(quint64 capture)
+{
+    if (!captureId || capture != captureId)
+        return false;
+    captureId = 0;
+    return current == State::AwaitingImage;
 }
