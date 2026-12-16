@@ -15,6 +15,7 @@
 #include "lowbatterywarning.h"
 #include "ExpoParamSettingdialog.h"
 #include "fpdmodels.h"
+#include "exposure/exposure_coordinator.h"
 
 QT_BEGIN_NAMESPACE
 namespace Ui {
@@ -160,12 +161,8 @@ private:
     bool waitingForImage = false;
     bool detectorResetRequired = false;
     bool reconnectPending = false;
-    enum class ExposureState {
-        Idle, CheckingIdle, CheckFailed, AwaitingReply, BusyBeforeReply, FinishedBeforeReply,
-        AwaitingBusy, Busy, AwaitingImage, Uncertain, Verifying
-    };
-    ExposureState exposureState = ExposureState::Idle;
-    quint64 exposureWriteId = 0;
+    using ExposureState = ExposureCoordinator::State;
+    ExposureCoordinator exposure;
     quint64 statusReadId = 0;
     QTimer *exposureDeadline;
     QPushButton *verifyIdleButton;

@@ -108,3 +108,5 @@ include(dr/dr.pri)
 
 SOURCES += exposure/exposure_recovery.cpp
 HEADERS += exposure/exposure_recovery.h
+SOURCES += exposure/exposure_coordinator.cpp
+HEADERS += exposure/exposure_coordinator.h

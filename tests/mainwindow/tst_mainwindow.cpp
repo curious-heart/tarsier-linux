@@ -8,6 +8,7 @@
 #include <thread>
 #include "mainwindow.h"
 #include "exposure/exposure_recovery.h"
+#include "exposure/exposure_coordinator.h"
 #include "image/frame_storage.h"
 #include "image/frame_receiver.h"
 #include <limits>
@@ -2057,6 +2058,55 @@ private slots:
         emit controller->writeDataFinished(13, true, lastWrite);
         emit controller->writeDataFinished(13, true, lastWrite);
         QCOMPARE(acquisitions, 1);
+    }
+
+    void coordinatorReplyOrder()
+    {
+        using State = ExposureCoordinator::State;
+        using Reply = ExposureCoordinator::Reply;
+        using Status = ExposureCoordinator::Status;
+        ExposureCoordinator operation;
+        QVERIFY(!operation.begin(0));
+        QVERIFY(operation.begin(1));
+        QVERIFY(!operation.begin(2));
+        QCOMPARE(operation.writeReply(2, false), Reply::Ignored);
+        QCOMPARE(operation.observeStatus(0, false), Status::Unchanged);
+        QCOMPARE(operation.writeReply(1, true), Reply::Accepted);
+        QCOMPARE(operation.writeReply(1, false), Reply::Ignored);
+        QCOMPARE(operation.observeStatus(0, true), Status::Unchanged);
+        QCOMPARE(operation.state(), State::AwaitingBusy);
+        QCOMPARE(operation.observeStatus(2, true), Status::Busy);
+        QCOMPARE(operation.observeStatus(0, true), Status::WaitForImage);
+        QCOMPARE(operation.state(), State::AwaitingImage);
+        QVERIFY(!operation.begin(2));
+
+        operation.reset();
+        QVERIFY(operation.begin(2));
+        QCOMPARE(operation.observeStatus(1, false), Status::Busy);
+        QCOMPARE(operation.observeStatus(1, false), Status::Busy);
+        QCOMPARE(operation.writeReply(2, true), Reply::Accepted);
+        QCOMPARE(operation.state(), State::Busy);
+        QCOMPARE(operation.observeStatus(0, false), Status::Complete);
+        QVERIFY(!operation.begin(3));
+    }
+
+    void coordinatorLateReply()
+    {
+        using Reply = ExposureCoordinator::Reply;
+        using Status = ExposureCoordinator::Status;
+        ExposureCoordinator operation;
+        QVERIFY(operation.begin(1));
+        operation.markUncertain();
+        QCOMPARE(operation.writeReply(1, true), Reply::Ignored);
+        QVERIFY(!operation.begin(2));
+        operation.reset();
+        QVERIFY(operation.begin(2));
+        QCOMPARE(operation.writeReply(1, true), Reply::Ignored);
+        QCOMPARE(operation.observeStatus(1, false), Status::Busy);
+        QCOMPARE(operation.observeStatus(0, false), Status::StopPolling);
+        QCOMPARE(operation.writeReply(2, true), Reply::TooLate);
+        QCOMPARE(operation.state(), ExposureCoordinator::State::Uncertain);
+        QCOMPARE(operation.writeReply(2, true), Reply::Ignored);
     }
 
     void busyBeforeWriteReply()

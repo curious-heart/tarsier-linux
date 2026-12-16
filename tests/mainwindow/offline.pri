@@ -26,3 +26,5 @@ include($$app/dr/dr.pri)
 
 SOURCES += $$app/exposure/exposure_recovery.cpp
 HEADERS += $$app/exposure/exposure_recovery.h
+SOURCES += $$app/exposure/exposure_coordinator.cpp
+HEADERS += $$app/exposure/exposure_coordinator.h

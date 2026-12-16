@@ -77,7 +77,7 @@ void MainWindow::retryFrameSave(const QString &directory)
         return;
     if (unsavedFrame->save(directory))
         finishFrameSave();
-    else if (exposureState != ExposureState::Uncertain && fpdConnectState != ConnectError)
+    else if (exposure.state() != ExposureState::Uncertain && fpdConnectState != ConnectError)
         statusBar()->showMessage(tr("保存未完成，请检查目录权限和剩余空间。"));
 }
 
@@ -85,13 +85,13 @@ void MainWindow::finishFrameSave()
 {
     unsavedFrame.reset();
     // 保存和设备结束的顺序不固定。若仍在采集或状态未知，交给原状态机清除记录。
-    if (exposureState == ExposureState::Idle && parametersConfirmed
+    if (exposure.state() == ExposureState::Idle && parametersConfirmed
             && !ExposureRecovery::clearPending(SettingCfg::getInstance().getSystemSettingCfg()))
     {
         exposureUncertain(tr("无法清除未完成记录"));
         return;
     }
-    if (exposureState == ExposureState::Idle && fpdConnectState != ConnectError)
+    if (exposure.state() == ExposureState::Idle && fpdConnectState != ConnectError)
         statusBar()->clearMessage();
     refreshDeviceControls();
 }
@@ -101,7 +101,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
     if (unsavedFrame)
     {
         maskWidget->close();
-        if (exposureState != ExposureState::Uncertain && fpdConnectState != ConnectError)
+        if (exposure.state() != ExposureState::Uncertain && fpdConnectState != ConnectError)
             statusBar()->showMessage(tr("退出前请先保存或明确放弃原图。"));
         event->ignore();
         return;
@@ -150,7 +150,7 @@ MainWindow::MainWindow(QWidget *parent)
     exposureDeadline->setSingleShot(true);
     exposureDeadline->setInterval(30000);
     connect(exposureDeadline, &QTimer::timeout, this, [this]() {
-        if (exposureState == ExposureState::CheckingIdle)
+        if (exposure.state() == ExposureState::CheckingIdle)
             initialCheckFailed();
         else
             exposureUncertain(tr("等待设备状态超时"));
@@ -481,22 +481,22 @@ void MainWindow::onWriteControllerDataFinished(int cmd_addr, bool ret, quint64 r
     if (drController->parameterSyncActive() && controllerConnectState == Connected
             && fpdConnectState != ConnectError && fpdConnectState != Disconnecting)
         drController->processParameterReply(cmd_addr, ret, requestId);
-    if (cmd_addr != Enm_Controller_Address::ExposureStart || !requestId || requestId != exposureWriteId)
+    if (cmd_addr != Enm_Controller_Address::ExposureStart)
         return;
-    exposureWriteId = 0;
-    if (!ret || !devicesReady())
+    using Reply = ExposureCoordinator::Reply;
+    switch (exposure.writeReply(requestId, ret && devicesReady()))
     {
+    case Reply::Ignored:
+        return;
+    case Reply::Failed:
         exposureUncertain(tr("下位机写入失败或连接已改变"));
         return;
-    }
-    if (exposureState == ExposureState::FinishedBeforeReply)
-    {
-        // 不能为已经结束的操作补发采集请求。
+    case Reply::TooLate:
         exposureUncertain(tr("写入回复晚于设备结束状态，请检查本次采集"));
         return;
+    case Reply::Accepted:
+        break;
     }
-    exposureState = exposureState == ExposureState::BusyBeforeReply
-            ? ExposureState::Busy : ExposureState::AwaitingBusy;
     if (m_curr_fpd_model->sid == FPD_SID_PZM_STATIC)
     {
         waitingForImage = true;
@@ -509,7 +509,7 @@ void MainWindow::onWriteControllerDataFinished(int cmd_addr, bool ret, quint64 r
 
 void MainWindow::receivedExposureStatus(quint16 status)
 {
-    if (exposureState == ExposureState::CheckingIdle)
+    if (exposure.state() == ExposureState::CheckingIdle)
     {
         if (status != 0)
         {
@@ -517,35 +517,30 @@ void MainWindow::receivedExposureStatus(quint16 status)
             return;
         }
         exposureDeadline->stop();
-        exposureState = ExposureState::Idle;
+        exposure.reset();
         initializeController();
         return;
     }
-    if (status != 0)
+    using Status = ExposureCoordinator::Status;
+    switch (exposure.observeStatus(status, waitingForImage))
     {
-        if (exposureState == ExposureState::AwaitingReply)
-            exposureState = ExposureState::BusyBeforeReply;
-        else if (exposureState == ExposureState::AwaitingBusy)
-            exposureState = ExposureState::Busy;
+    case Status::Unchanged:
+        return;
+    case Status::Busy:
         statusBar()->showMessage(tr("下位机曝光中"), 10000);
-    }
-    else if (exposureState == ExposureState::BusyBeforeReply)
-    {
-        exposureState = ExposureState::FinishedBeforeReply;
+        return;
+    case Status::StopPolling:
         readExposureStatusTimer->stop();
-    }
-    else if (exposureState == ExposureState::Busy)
-    {
-        if (waitingForImage)
-        {
-            readExposureStatusTimer->stop();
-            exposureState = ExposureState::AwaitingImage;
-            statusBar()->showMessage(tr("下位机已空闲，等待探测器图像"));
-            return;
-        }
+        return;
+    case Status::WaitForImage:
+        readExposureStatusTimer->stop();
+        statusBar()->showMessage(tr("下位机已空闲，等待探测器图像"));
+        return;
+    case Status::Complete:
         resetExposure();
-        if (exposureState == ExposureState::Idle)
+        if (exposure.state() == ExposureState::Idle)
             statusBar()->showMessage(tr("下位机曝光已结束"), 5000);
+        return;
     }
 }
 
@@ -560,11 +555,11 @@ void MainWindow::initialCheckFailed()
     exposureDeadline->stop();
     statusReadId = 0;
     parametersConfirmed = false;
-    exposureState = ExposureState::CheckFailed;
+    exposure.initialCheckFailed();
     if (controllerConnectState == Connected)
         controller->DisconnectionController();
     if (controllerConnectState == Disconnected)
-        exposureState = ExposureState::Idle;
+        exposure.reset();
     refreshDeviceControls();
     statusBar()->showMessage((controllerError.isEmpty() ? QString() : controllerError + " ") + tr("首次读取状态失败，未写入参数。请在系统设置中重新选择接口。"));
 }
@@ -573,13 +568,13 @@ void MainWindow::exposureUncertain(const QString &reason)
 {
     readExposureStatusTimer->stop();
     exposureDeadline->stop();
-    exposureWriteId = statusReadId = 0;
+    statusReadId = 0;
     recoveryCheck->cancel();
     if (waitingForImage && fpdConnectState == Connected)
         detectorResetRequired = true;
     activeCapture = 0;
     waitingForImage = false;
-    exposureState = ExposureState::Uncertain;
+    exposure.markUncertain();
     drController->stopMonitoring();
     parametersConfirmed = false;
     if (controllerConnectState == Connected || controllerConnectState == Connecting)
@@ -591,7 +586,7 @@ void MainWindow::exposureUncertain(const QString &reason)
 
 void MainWindow::verifyControllerIdle()
 {
-    if (exposureState != ExposureState::Uncertain || unsavedFrame || detectorResetRequired || fpdConnectState == ConnectError)
+    if (exposure.state() != ExposureState::Uncertain || unsavedFrame || detectorResetRequired || fpdConnectState == ConnectError)
         return;
     if (!ExposureRecovery::matches(SettingCfg::getInstance().getSystemSettingCfg()))
     {
@@ -606,7 +601,7 @@ void MainWindow::verifyControllerIdle()
                 QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
         return;
     controllerError.clear();
-    exposureState = ExposureState::Verifying;
+    exposure.verify();
     exposureDeadline->start();
     refreshDeviceControls();
     if (controllerConnectState != Disconnected
@@ -632,14 +627,14 @@ bool MainWindow::devicesReady() const
 
 bool MainWindow::canExpose() const
 {
-    return !unsavedFrame && exposureState == ExposureState::Idle && devicesReady();
+    return !unsavedFrame && exposure.state() == ExposureState::Idle && devicesReady();
 }
 
 bool MainWindow::canEditParameters() const
 {
     return !unsavedFrame && !drController->parameterSyncActive() && !editingManual && SettingCfg::getInstance().baseConfigValid()
             && !changingSettings && !reconnectPending
-            && exposureState == ExposureState::Idle
+            && exposure.state() == ExposureState::Idle
             && (fpdConnectState == Connected || fpdConnectState == Disconnected)
             && (controllerConnectState == Connected || controllerConnectState == Disconnected);
 }
@@ -669,7 +664,7 @@ void MainWindow::refreshDeviceControls()
     ui->amSet->setEnabled(edit);
     ui->exposureSettingLineEdit->setEnabled(edit);
     saveActions->setVisible(bool(unsavedFrame));
-    verifyIdleButton->setVisible(!unsavedFrame && exposureState == ExposureState::Uncertain && !detectorResetRequired && fpdConnectState != ConnectError);
+    verifyIdleButton->setVisible(!unsavedFrame && exposure.state() == ExposureState::Uncertain && !detectorResetRequired && fpdConnectState != ConnectError);
     verifyIdleButton->setEnabled(controllerConnectState == Disconnected && fpdConnectState != Disconnecting);
     ui->systemSetting->setEnabled(settings);
     ui->fpdSetting->setEnabled(settings && pzm);
@@ -681,7 +676,7 @@ void MainWindow::refreshDeviceControls()
     const bool allowConnect = pzm && (connected || !ExposureRecovery::hasPending())
             && !drController->parameterSyncActive() && !editingManual && !changingSettings && !reconnectPending
             && (controllerConnectState == Connected || controllerConnectState == Disconnected)
-            && (exposureState == ExposureState::Idle || (connected && exposureState == ExposureState::Uncertain))
+            && (exposure.state() == ExposureState::Idle || (connected && exposure.state() == ExposureState::Uncertain))
             && (fpdConnectState == Disconnected || connected);
     ui->connect->setEnabled(allowConnect);
     ui->connect->setStyleSheet(QString("border-image: url(:/images/%1%2.png)")
@@ -707,8 +702,8 @@ void MainWindow::resetExposure()
     }
     activeCapture = 0;
     waitingForImage = false;
-    exposureState = ExposureState::Idle;
-    exposureWriteId = statusReadId = 0;
+    exposure.reset();
+    statusReadId = 0;
     exposureDeadline->stop();
     readExposureStatusTimer->stop();
     if (parametersConfirmed && controllerConnectState == Connected)
@@ -729,8 +724,12 @@ bool MainWindow::requestExposure()
     clear_preview_area();
     // 写请求可能同步返回，先锁定入口，再交给下位机。
     drController->stopMonitoring();
-    exposureState = ExposureState::AwaitingReply;
-    exposureWriteId = drController->nextRequestId();
+    const auto exposureWriteId = drController->nextRequestId();
+    if (!exposure.begin(exposureWriteId))
+    {
+        exposureUncertain(tr("无法登记本次操作，未发送请求"));
+        return false;
+    }
     exposureDeadline->start();
     // 最短曝光时间为 500 ms，原一秒轮询可能漏掉整个忙状态。
     readExposureStatusTimer->start(200);
@@ -741,7 +740,7 @@ bool MainWindow::requestExposure()
         exposureUncertain(tr("下位机写入失败"));
         return false;
     }
-    return exposureState != ExposureState::Uncertain;
+    return exposure.state() != ExposureState::Uncertain;
 }
 
 /**
@@ -821,7 +820,7 @@ void MainWindow::onFpdConnectStateChanged(int state)
         drController->rejectParameters();
     if (state == ConnectError)
         drController->stopMonitoring();
-    if (state == Disconnecting && exposureState != ExposureState::Idle)
+    if (state == Disconnecting && exposure.state() != ExposureState::Idle)
         exposureUncertain(tr("探测器连接中断"));
     refreshDeviceControls();
     switch (state)
@@ -846,19 +845,19 @@ void MainWindow::onControllerConnectStateChanged(int state)
     {
         lowBatteryWarning->resetWarning();
         parametersConfirmed = false;
-        if (exposureState == ExposureState::CheckingIdle || exposureState == ExposureState::CheckFailed)
+        if (exposure.state() == ExposureState::CheckingIdle || exposure.state() == ExposureState::CheckFailed)
         {
             initialCheckFailed();
             return;
         }
-        if (exposureState == ExposureState::Idle && ExposureRecovery::hasPending())
+        if (exposure.state() == ExposureState::Idle && ExposureRecovery::hasPending())
         {
             exposureUncertain(tr("下位机连接中断，仍有未完成记录"));
             return;
         }
-        if (exposureState != ExposureState::Idle)
+        if (exposure.state() != ExposureState::Idle)
         {
-            if (exposureState != ExposureState::Uncertain)
+            if (exposure.state() != ExposureState::Uncertain)
                 exposureUncertain(tr("下位机连接中断"));
             else
                 refreshDeviceControls();
@@ -873,7 +872,7 @@ void MainWindow::onControllerConnectStateChanged(int state)
         refreshDeviceControls();
         return;
     }
-    if (state == Connected && exposureState == ExposureState::Verifying)
+    if (state == Connected && exposure.state() == ExposureState::Verifying)
     {
         if (exposureDeadline->isActive())
             recoveryCheck->start(SettingCfg::getInstance().getSystemSettingCfg().serverAddress);
@@ -888,7 +887,7 @@ void MainWindow::onControllerConnectStateChanged(int state)
     }
     if (state == Connected && canWriteParameters())
     {
-        exposureState = ExposureState::CheckingIdle;
+        exposure.checkIdle();
         exposureDeadline->start();
         refreshDeviceControls();
         onReadExposureStatusTimerOutTime();
@@ -908,7 +907,7 @@ void MainWindow::onControllerConnectStateChanged(int state)
  * @param errorInfo 错误信息
  */
 void MainWindow::onErrorOccurred(QString errorInfo){
-    if (fpdConnectState != ConnectError && exposureState != ExposureState::Uncertain)
+    if (fpdConnectState != ConnectError && exposure.state() != ExposureState::Uncertain)
         statusBar()->showMessage(errorInfo, 5000);
     DIY_LOG(LOG_ERROR, QString("onErrorOccurred: %1.").arg(errorInfo));
 }
@@ -951,7 +950,7 @@ void MainWindow::onReadControllerDataFinished(QMap<int, quint16> map, quint64 re
     // 恢复核对和操作状态有独立的请求编号与失败处理，优先于常规监测。
     if (controllerConnectState != Connected)
         return;
-    if (exposureState == ExposureState::Verifying)
+    if (exposure.state() == ExposureState::Verifying)
     {
         using Result = ExposureRecovery::ReadOnlyCheck::Result;
         const auto result = recoveryCheck->processReply(map, requestId,
@@ -975,7 +974,7 @@ void MainWindow::onReadControllerDataFinished(QMap<int, quint16> map, quint64 re
         case Result::Confirmed:
             parametersConfirmed = result == Result::Confirmed;
             resetExposure();
-            if (exposureState == ExposureState::Idle)
+            if (exposure.state() == ExposureState::Idle)
                 statusBar()->showMessage(parametersConfirmed ? tr("已核对空闲状态及参数") : tr("参数不一致，请重新同步参数"));
             return;
         }
@@ -985,7 +984,7 @@ void MainWindow::onReadControllerDataFinished(QMap<int, quint16> map, quint64 re
         statusReadId = 0;
         if (map.size() != 1 || !map.contains(ExposureStatus))
         {
-            if (exposureState == ExposureState::CheckingIdle)
+            if (exposure.state() == ExposureState::CheckingIdle)
                 initialCheckFailed();
             else
                 exposureUncertain(tr("读取下位机状态失败"));
@@ -994,7 +993,7 @@ void MainWindow::onReadControllerDataFinished(QMap<int, quint16> map, quint64 re
             receivedExposureStatus(map.value(ExposureStatus));
         return;
     }
-    const bool acceptReadings = parametersConfirmed && exposureState == ExposureState::Idle
+    const bool acceptReadings = parametersConfirmed && exposure.state() == ExposureState::Idle
             && fpdConnectState != ConnectError;
     drController->processMonitoringReply(map, requestId, acceptReadings);
 }
@@ -1097,7 +1096,7 @@ void MainWindow::on_range_clicked(){
 void MainWindow::onReadExposureStatusTimerOutTime(){
     // 同时最多一个未完成的状态读取，避免慢链路下排队、乱序。
     if (statusReadId || !exposureDeadline->isActive() || controllerConnectState != Connected
-            || (!readExposureStatusTimer->isActive() && exposureState != ExposureState::CheckingIdle))
+            || (!readExposureStatusTimer->isActive() && exposure.state() != ExposureState::CheckingIdle))
         return;
     statusReadId = drController->nextRequestId();
     controller->readData(Enm_Controller_Address::ExposureStatus, 1,
@@ -1299,13 +1298,13 @@ void MainWindow::onParameterFailure()
     if (controllerConnectState == Connected)
         controller->DisconnectionController();
     refreshDeviceControls();
-    if (exposureState != ExposureState::Uncertain && fpdConnectState != ConnectError)
+    if (exposure.state() != ExposureState::Uncertain && fpdConnectState != ConnectError)
         statusBar()->showMessage(parameterFailureMessage());
 }
 
 void MainWindow::startControllerMonitoring()
 {
-    if (!parametersConfirmed || controllerConnectState != Connected || exposureState != ExposureState::Idle
+    if (!parametersConfirmed || controllerConnectState != Connected || exposure.state() != ExposureState::Idle
             || fpdConnectState == ConnectError || fpdConnectState == Disconnecting)
         return;
     drController->startMonitoring([] {
@@ -1894,7 +1893,7 @@ void MainWindow::receiveFrame(const FrameTag &tag, const ImageFrame &frame)
         return;
     }
     waitingForImage = false;
-    if (exposureState == ExposureState::AwaitingImage)
+    if (exposure.state() == ExposureState::AwaitingImage)
         resetExposure();
 }
 
