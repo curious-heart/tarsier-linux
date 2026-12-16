@@ -38,7 +38,7 @@ Qt Creator 可打开 [tarsier.pro](tarsier/tarsier.pro)，选择 **Desktop Qt 5.
 
 ## 首次离线验证
 
-构建后从仓库根目录执行以下命令。现有脚本从 `$HOME/Qt/5.15.2/gcc_64` 读取 Qt，依赖 Bash、GNU timeout、bubblewrap 和创建隔离命名空间的权限。
+构建后从仓库根目录执行以下命令。脚本同样支持 `TARSIER_QT_ROOT`，依赖 Bash、GNU timeout、bubblewrap 和创建隔离命名空间的权限。
 
 ```bash
 bash tests/startup/test-startup.sh demo2.8
@@ -47,6 +47,8 @@ bash tests/startup/test-startup.sh demo2.8
 预期得到 `PASS initial`、`PASS restart`、`PASS missing` 和 `PASS broken`。脚本用正式程序的临时副本验证启动、配置保存及回显、错误提示和退出。副本使用独立网络、设备目录及离屏插件。“无探测器”模式仍可连接下位机，离线演示请使用上述隔离流程。
 
 ## 现场配置入口
+
+交付时在目标机安装 Qt 5.15.2，使用独立的 Release 输出目录。按[部署与验收步骤](docs/developer-guide.md#release-部署与验收)检查 Qt 插件、SDK 动态库、目录权限和隔离启动。
 
 在部署环境启动前，按开发指南核对运行目录中的配置和系统权限。通过系统设置明确选择探测器及下位机接口，空配置和旧型号保留待选择状态。使用有线 PZM 时，由操作系统预先配置本机静态 IPv4，应用只读校验。现场程序还会监听 WebSocket 端口 65432，应按部署网络的访问边界配置。
 

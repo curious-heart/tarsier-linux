@@ -2,9 +2,10 @@
 # 仅运行隔离副本。缺少 bwrap 或无法创建命名空间时直接失败。
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
-qt="$HOME/Qt/5.15.2/gcc_64"
+qt="${TARSIER_QT_ROOT:-$HOME/Qt/5.15.2/gcc_64}"
+test "$("$qt/bin/qmake" -query QT_VERSION)" = 5.15.2
 stage=${1:-stage5}
-case "$stage" in stage5|stage7|demo2.[1-8]) ;; *) exit 2 ;; esac
+case "$stage" in stage5|stage7|stage8|demo2.[1-8]) ;; *) exit 2 ;; esac
 out="$root/build/$stage/full"
 mkdir -p "$out/startup"
 cd "$out/startup"

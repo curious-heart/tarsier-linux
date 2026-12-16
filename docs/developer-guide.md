@@ -97,16 +97,74 @@ SDK 静态回调在进程内共享入口，同一时刻只允许一个对象占�
 
 替换界面时，先按 `MainWindow::bindDrController` 接通信号。读回复先分流恢复和操作轮询，剩余读数交给常规监测。由新界面提供统一的操作入口、恢复确认及原图保存失败的处理入口。窗口控件的启用状态用于展示许可，实际执行前仍应重新判断许可。可从测试中的 `drRtuWithoutWindow`、`drTcpWithoutWindow` 与 `completeCycle` 追踪可复用的调用顺序。参见 [控制器测试](../tests/mycontroller/tst_mycontroller.cpp) 和 [协调器测试](../tests/exposurecoordinator/tst_exposurecoordinator.cpp)。
 
-## 完整离线回归
+## Release 部署与验收
 
-按 README 构建主程序后，在仓库根目录执行。两个控制器套件使用本机回环监听和自建伪终端，需要环境允许这些操作。主窗口套件使用替代设备，组合套件使用正式 MyController 与替代探测器。SDK 生命周期套件使用模拟库，SDK 加载套件仅加载动态库、解析符号及卸载。
+交付形式为 Linux x86_64 源码 Demo，目标机安装 Qt 5.15.2 Desktop GCC 64bit 后本地编译。构建时会写入 Qt 库搜索路径，换机时应按目标机的 Qt 安装位置重新构建。下列命令从仓库根目录执行，首次部署选用空的 `build/stage8` 目录。
 
 ```bash
 (
   set -e
   root="$PWD"
   qt="${TARSIER_QT_ROOT:-$HOME/Qt/5.15.2/gcc_64}"
-  out="$root/build/demo2.8/full"
+  test "$("$qt/bin/qmake" -query QT_VERSION)" = 5.15.2
+  mkdir -p build/stage8/full/app-build
+  cd build/stage8/full/app-build
+  "$qt/bin/qmake" "$root/tarsier/tarsier.pro" -spec linux-g++ CONFIG+=release DESTDIR=../tarsier
+  make -j8
+  test -x ../tarsier/tarsier
+)
+```
+
+`app-build/` 保存 Makefile、对象文件和生成代码，旁边的 `tarsier/` 是可执行文件及运行数据目录。部署使用整个运行目录。qmake 默认的 `make install` 规则仅安装可执行文件，会遗漏相对路径下的配置和 SDK。
+
+### 检查 Qt 与 SDK 依赖
+
+下列命令以 X11/XCB 为例，检查 Release 程序、厂商库、XCB、离屏、TIFF 和虚拟键盘插件。其他桌面环境还需核对实际使用的平台插件。
+
+```bash
+(
+  set -e
+  qt="${TARSIER_QT_ROOT:-$HOME/Qt/5.15.2/gcc_64}"
+  plugins=$("$qt/bin/qmake" -query QT_INSTALL_PLUGINS)
+  cd build/stage8/full/tarsier
+  for file in ./tarsier ./pzm/sdk_4.4.1/ComApi/x64/libComApi.so.1 \
+    "$plugins"/platforms/{libqxcb,libqoffscreen}.so \
+    "$plugins"/imageformats/libqtiff.so \
+    "$plugins"/platforminputcontexts/libqtvirtualkeyboardplugin.so; do
+    test -r "$file"
+    deps=$(ldd "$file")
+    printf '%s\n' "$file"
+    if grep -F 'not found' <<<"$deps"; then exit 1; fi
+  done
+)
+```
+
+- 出现 `not found` 时，检查目标机的 Qt 安装目录和对应系统共享库。SDK 库部署权限为 0644，部分系统的 ldd 会提示缺少执行位。应用通过 QLibrary 加载，另用下方部署测试核对加载及符号解析。
+- `QT_IM_MODULE` 未设置时，程序默认使用 `qtvirtualkeyboard`。如沿用系统输入法，请在启动前设置对应值。触控环境还要核对 Qt Virtual Keyboard 的 QML 资源和实际输入效果。
+- 使用运行程序的普通用户核对目录权限。程序需要读取配置和库、写入配置及未完成记录，并在图像、校正和日志目录创建文件。串口访问权限由目标系统设备组或 ACL 分配，避免以管理员身份运行界面。
+- 现场启动前，确认系统静态地址、设备选择和网络访问范围。正式程序使用 `QHostAddress::Any` 监听非加密 WebSocket 端口 65432，可接收操作请求。应在受控网络中限制可访问该端口的来源。
+
+### 隔离检查与交接
+
+```bash
+bash tests/pzmapi/test-deployment.sh
+bash tests/startup/test-startup.sh stage8
+```
+
+第一个脚本在临时目录独立构建，检查配置保留、库更新、清理重建和部署副本的加载。第二个脚本使用上面生成的 Release 程序，隔离运行四个启动场景。两者均读取 `TARSIER_QT_ROOT`，默认值为 `$HOME/Qt/5.15.2/gcc_64`。完整回归命令见下节。
+
+现场启动入口为 `build/stage8/full/tarsier/tarsier`。已有有效配置时，启动可能自动连接下位机并在空闲核对后同步参数。升级前先退出应用并处理未保存原图，核对旧运行目录的配置、恢复记录和校正数据。正式运行目录由现场保管。交付源码从版本管理导出，避免携带设备数据或本机配置。
+
+## 完整离线回归
+
+在仓库根目录执行。示例将测试构建到 stage8 目录。两个控制器套件使用本机回环监听和自建伪终端，需要环境允许这些操作。主窗口套件使用替代设备，组合套件使用正式 MyController 与替代探测器。SDK 生命周期套件使用模拟库，SDK 加载套件仅加载动态库、解析符号及卸载。
+
+```bash
+(
+  set -e
+  root="$PWD"
+  qt="${TARSIER_QT_ROOT:-$HOME/Qt/5.15.2/gcc_64}"
+  out="$root/build/stage8/full"
   test "$("$qt/bin/qmake" -query QT_VERSION)" = 5.15.2
   export QT_QPA_PLATFORM=offscreen
   for suite in drparameters exposurecoordinator fpdsettings mainwindow mycontroller mainwindowcontroller pzmapi pzmlifecycle; do
@@ -122,7 +180,7 @@ SDK 静态回调在进程内共享入口，同一时刻只允许一个对象占�
 )
 ```
 
-另执行 README 中的隔离启动命令。验收基准为 Qt 测试 182 项通过且零失败、零跳过，路由模拟和隔离启动各 4 项通过。Qt 测试总数含各套初始化和清理。路由模拟不向设备发送数据。
+另执行上节的部署及隔离启动检查。验收基准为 Qt 测试 182 项通过且零失败、零跳过，路由模拟和隔离启动各 4 项通过。Qt 测试总数含各套初始化和清理。路由模拟不向设备发送数据。
 
 ## 故障排查
 

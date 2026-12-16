@@ -404,3 +404,9 @@ previewPixels 使用行尾填充、纯色和小范围梯度核对自动及手动
 ```
 
 从 completeCycle 可追踪模拟事件的调用顺序。完整回归从本步起包含八套 Qt 测试，分别为 exposurecoordinator、drparameters、fpdsettings、mainwindow、mycontroller、mainwindowcontroller、pzmapi 和 pzmlifecycle。主窗口中的模拟设备及正式控制器组合测试继续单独运行。
+
+## 阶段 8 交付验证
+
+2026-12-16 使用 Fedora 43 x86_64、Qt 5.15.2 和全新临时源码目录。按[Release 部署与验收](../docs/developer-guide.md#release-部署与验收)生成 build/stage8/full/tarsier，编译中间文件在同级 app-build。两个验证脚本支持环境变量 TARSIER_QT_ROOT，使用 Qt 安装根目录的绝对路径。默认仍为 $HOME/Qt/5.15.2/gcc_64。
+
+主程序、PZM 库及 XCB、offscreen、TIFF、虚拟键盘插件的 ldd 检查均未发现缺失依赖。厂商库部署权限为 0644，本机 ldd 提示缺少执行位，部署加载测试通过。实际启动验证使用 offscreen，桌面插件交互和触控留待现场核对。

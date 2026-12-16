@@ -2,7 +2,7 @@
 # 在独立目录验证正式 qmake 构建。只启动加载测试，不运行 Tarsier。
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
-qmake="$HOME/Qt/5.15.2/gcc_64/bin/qmake"
+qmake="${TARSIER_QT_ROOT:-$HOME/Qt/5.15.2/gcc_64}/bin/qmake"
 test "$("$qmake" -query QT_VERSION)" = 5.15.2
 mkdir -p "$root/build"
 scratch=$(mktemp -d "$root/build/deployment.XXXXXXXX")
