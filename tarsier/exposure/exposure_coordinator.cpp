@@ -1,5 +1,37 @@
 #include "exposure_coordinator.h"
 
+ExposureCoordinator::Permissions ExposureCoordinator::permissions(const Conditions &c) const
+{
+    Permissions allow{};
+    const bool idle = current == State::Idle;
+    const bool connected = c.detector == Connected;
+    const bool stable = (connected || c.detector == Disconnected)
+            && (c.controller == Connected || c.controller == Disconnected);
+    const bool configurable = stable && !c.settingsBusy && !c.syncing;
+    const bool pzm = c.model == Detector::Pzm;
+    const bool matched = c.model != Detector::Unselected && c.modelMatches;
+
+    // 写回复到达时已离开空闲态，仍须独立复核设备条件。
+    allow.devicesReady = c.confirmed && c.configValid && matched && !c.settingsBusy
+            && !c.resetRequired && c.controller == Connected
+            && ((c.model == Detector::None && c.detector == Disconnected)
+                || (pzm && connected && c.pzmReady));
+    allow.expose = idle && !c.unsavedFrame && allow.devicesReady;
+    allow.editParameters = idle && !c.unsavedFrame && configurable && c.configValid;
+    // 参数回读不一致时保留未完成记录，允许用户手动同步。
+    allow.writeParameters = allow.editParameters && c.controller == Connected && matched;
+    allow.changeSettings = allow.editParameters && c.detector == Disconnected
+            && (c.model == Detector::Unselected || !c.pendingRecord);
+
+    // 存在未完成记录时禁止新连接，已连接的探测器仍可按恢复流程断开。
+    allow.toggleDetector = pzm && configurable && (connected || !c.pendingRecord)
+            && (idle || (connected && current == State::Uncertain));
+    allow.showVerification = current == State::Uncertain && !c.unsavedFrame
+            && !c.resetRequired && c.detector != ConnectError;
+    allow.verify = allow.showVerification && c.controller == Disconnected && c.detector != Disconnecting;
+    return allow;
+}
+
 void ExposureCoordinator::invalidateRequests()
 {
     // 只作废本地编号，不能撤回在途操作。跨会话编号仍由 DrController 递增分配。

@@ -483,7 +483,7 @@ void MainWindow::onWriteControllerDataFinished(int cmd_addr, bool ret, quint64 r
     using Reply = ExposureCoordinator::Reply;
     using WriteResult = ExposureCoordinator::WriteResult;
     auto result = WriteResult::Failed;
-    if (ret && devicesReady())
+    if (ret && operationPermissions().devicesReady)
         result = m_curr_fpd_model->sid == FPD_SID_PZM_STATIC
                 ? WriteResult::WithDetector : WriteResult::ControllerOnly;
     switch (exposure.writeReply(requestId, result))
@@ -587,7 +587,7 @@ void MainWindow::exposureUncertain(const QString &reason)
 
 void MainWindow::verifyControllerIdle()
 {
-    if (exposure.state() != ExposureState::Uncertain || unsavedFrame || detectorResetRequired || fpdConnectState == ConnectError)
+    if (!operationPermissions().verify)
         return;
     if (!ExposureRecovery::matches(SettingCfg::getInstance().getSystemSettingCfg()))
     {
@@ -611,62 +611,50 @@ void MainWindow::verifyControllerIdle()
         exposureUncertain(tr("无法重新连接原下位机接口"));
 }
 
-bool MainWindow::devicesReady() const
+ExposureCoordinator::Permissions MainWindow::operationPermissions() const
 {
-    if (!parametersConfirmed || editingManual || detectorResetRequired
-            || !SettingCfg::getInstance().baseConfigValid() || changingSettings || reconnectPending
-            || !m_curr_fpd_model || controllerConnectState != Connected
-            || m_curr_fpd_model != SettingCfg::getInstance().currentFpdModel())
-        return false;
-    if (m_curr_fpd_model->sid == FPD_SID_NONE)
-        return fpdConnectState == Disconnected;
-    return m_curr_fpd_model->sid == FPD_SID_PZM_STATIC && fpdConnectState == Connected
-            && pzm_fpd_handler && pzm_fpd_handler->pzm_fpd_obj_init_ok()
-            && pzm_fpd_handler->library_loaded()
-            && SettingCfg::getInstance().getFpdSettingCfg().trigger == PZM_TRIGGER_MODE_AED;
-}
-
-bool MainWindow::canExpose() const
-{
-    return !unsavedFrame && exposure.state() == ExposureState::Idle && devicesReady();
-}
-
-bool MainWindow::canEditParameters() const
-{
-    return !unsavedFrame && !drController->parameterSyncActive() && !editingManual && SettingCfg::getInstance().baseConfigValid()
-            && !changingSettings && !reconnectPending
-            && exposure.state() == ExposureState::Idle
-            && (fpdConnectState == Connected || fpdConnectState == Disconnected)
-            && (controllerConnectState == Connected || controllerConnectState == Disconnected);
-}
-
-bool MainWindow::canWriteParameters() const
-{
-    return canEditParameters() && controllerConnectState == Connected && m_curr_fpd_model
-            && m_curr_fpd_model == SettingCfg::getInstance().currentFpdModel();
-}
-
-bool MainWindow::canChangeSettings() const
-{
-    return canEditParameters() && fpdConnectState == Disconnected
-            && (!m_curr_fpd_model || !ExposureRecovery::hasPending());
+    using Detector = ExposureCoordinator::Detector;
+    auto &cfg = SettingCfg::getInstance();
+    ExposureCoordinator::Conditions c;
+    c.controller = static_cast<Enm_Connect_State>(controllerConnectState);
+    c.detector = static_cast<Enm_Connect_State>(fpdConnectState);
+    if (m_curr_fpd_model)
+    {
+        if (m_curr_fpd_model->sid == FPD_SID_NONE)
+            c.model = Detector::None;
+        else if (m_curr_fpd_model->sid == FPD_SID_PZM_STATIC)
+            c.model = Detector::Pzm;
+        c.modelMatches = m_curr_fpd_model == cfg.currentFpdModel();
+    }
+    c.pzmReady = c.model == Detector::Pzm && c.detector == Connected && pzm_fpd_handler
+            && pzm_fpd_handler->pzm_fpd_obj_init_ok() && pzm_fpd_handler->library_loaded()
+            && cfg.getFpdSettingCfg().trigger == PZM_TRIGGER_MODE_AED;
+    c.resetRequired = detectorResetRequired;
+    c.configValid = cfg.baseConfigValid();
+    c.settingsBusy = editingManual || changingSettings || reconnectPending;
+    c.syncing = drController->parameterSyncActive();
+    c.confirmed = parametersConfirmed;
+    c.unsavedFrame = bool(unsavedFrame);
+    c.pendingRecord = ExposureRecovery::hasPending();
+    return exposure.permissions(c);
 }
 
 void MainWindow::refreshDeviceControls()
 {
-    const bool settings = canChangeSettings();
+    const auto allow = operationPermissions();
+    const bool settings = allow.changeSettings;
     const bool pzm = m_curr_fpd_model && m_curr_fpd_model->sid == FPD_SID_PZM_STATIC;
-    const bool expose = canExpose();
-    const bool range = canWriteParameters() && parametersConfirmed;
-    syncButton->setVisible(canWriteParameters() && !parametersConfirmed);
-    const bool edit = canEditParameters();
+    const bool expose = allow.expose;
+    const bool range = allow.writeParameters && parametersConfirmed;
+    syncButton->setVisible(allow.writeParameters && !parametersConfirmed);
+    const bool edit = allow.editParameters;
     ui->exposureSelCombox->setEnabled(edit);
     ui->volSet->setEnabled(edit);
     ui->amSet->setEnabled(edit);
     ui->exposureSettingLineEdit->setEnabled(edit);
     saveActions->setVisible(bool(unsavedFrame));
-    verifyIdleButton->setVisible(!unsavedFrame && exposure.state() == ExposureState::Uncertain && !detectorResetRequired && fpdConnectState != ConnectError);
-    verifyIdleButton->setEnabled(controllerConnectState == Disconnected && fpdConnectState != Disconnecting);
+    verifyIdleButton->setVisible(allow.showVerification);
+    verifyIdleButton->setEnabled(allow.verify);
     ui->systemSetting->setEnabled(settings);
     ui->fpdSetting->setEnabled(settings && pzm);
     ui->systemSetting->setStyleSheet(settings ? "border-image: url(:/images/systemSetting-able.png)"
@@ -674,11 +662,7 @@ void MainWindow::refreshDeviceControls()
     ui->fpdSetting->setStyleSheet(settings && pzm ? "border-image: url(:/images/fpdSetting-able.png)"
                                                   : "border-image: url(:/images/fpdSetting-disable.png)");
     const bool connected = fpdConnectState == Connected;
-    const bool allowConnect = pzm && (connected || !ExposureRecovery::hasPending())
-            && !drController->parameterSyncActive() && !editingManual && !changingSettings && !reconnectPending
-            && (controllerConnectState == Connected || controllerConnectState == Disconnected)
-            && (exposure.state() == ExposureState::Idle || (connected && exposure.state() == ExposureState::Uncertain))
-            && (fpdConnectState == Disconnected || connected);
+    const bool allowConnect = allow.toggleDetector;
     ui->connect->setEnabled(allowConnect);
     ui->connect->setStyleSheet(QString("border-image: url(:/images/%1%2.png)")
                                .arg(connected || fpdConnectState == Disconnecting ? "disconnect" : "connect")
@@ -711,7 +695,7 @@ void MainWindow::resetExposure()
 
 bool MainWindow::requestExposure()
 {
-    if (!canExpose())
+    if (!operationPermissions().expose)
         return false;
     // 写入前持久化，进程被强制结束时也必须进入只读恢复流程。
     if (!ExposureRecovery::markPending(SettingCfg::getInstance().getSystemSettingCfg()))
@@ -796,7 +780,7 @@ void MainWindow::disconnect_works()
 
 void MainWindow::on_connect_clicked()
 {
-    if (!ui->connect->isEnabled())
+    if (!ui->connect->isEnabled() || !operationPermissions().toggleDetector)
         return;
     if (fpdConnectState == Connected)
         disconnect_works();
@@ -878,7 +862,7 @@ void MainWindow::onControllerConnectStateChanged(int state)
         statusBar()->showMessage(drController->hasParameterFailure() ? parameterFailureMessage() : controllerError);
         return;
     }
-    if (state == Connected && canWriteParameters())
+    if (state == Connected && operationPermissions().writeParameters)
     {
         exposure.checkIdle();
         exposureDeadline->start();
@@ -925,7 +909,7 @@ void MainWindow::bindDrController()
     connect(drController, &DrController::parameterSyncSucceeded, this, &MainWindow::onParameterSyncSucceeded);
     connect(drController, &DrController::parameterSyncFailed, this, &MainWindow::onParameterFailure);
     connect(drController, &DrController::durationReadDue, this, [this](int station) {
-        if (canWriteParameters() && parametersConfirmed)
+        if (operationPermissions().writeParameters && parametersConfirmed)
             drController->readDuration(station);
     });
     connect(drController, &DrController::durationRead, this, &MainWindow::applyDurationRead);
@@ -988,7 +972,7 @@ void MainWindow::onReadControllerDataFinished(QMap<int, quint16> map, quint64 re
 void MainWindow::applyDurationRead(quint16 milliseconds, int index)
 {
     auto &cfg = SettingCfg::getInstance().getSystemSettingCfg();
-    if (cfg.exposureTimeIndex != index && canWriteParameters())
+    if (cfg.exposureTimeIndex != index && operationPermissions().writeParameters)
     {
         // 设备回读只同步本地配置和显示，避免把旧参数写回下位机。
         const int previous = cfg.exposureTimeIndex;
@@ -1070,7 +1054,7 @@ void MainWindow::on_exposure_clicked()
  * @brief MainWindow::on_range_clicked 范围指示启动
  */
 void MainWindow::on_range_clicked(){
-    if (!parametersConfirmed || !canWriteParameters() || !ui->range->isEnabled())
+    if (!parametersConfirmed || !operationPermissions().writeParameters || !ui->range->isEnabled())
         return;
     const int station = SettingCfg::getInstance().getSystemSettingCfg().serverAddress;
     drController->setRangeIndicator(station, ui->range->isChecked());
@@ -1116,7 +1100,7 @@ void MainWindow::onQDialogClosed()
  */
 void MainWindow::on_systemSetting_clicked()
 {
-    if (!canChangeSettings())
+    if (!operationPermissions().changeSettings)
         return;
     changingSettings = true;
     refreshDeviceControls();
@@ -1125,7 +1109,7 @@ void MainWindow::on_systemSetting_clicked()
     maskWidget->close();
     changingSettings = false;
     refreshDeviceControls();
-    if (result != QDialog::Accepted || !canChangeSettings())
+    if (result != QDialog::Accepted || !operationPermissions().changeSettings)
         return;
 
     auto &cfg = SettingCfg::getInstance();
@@ -1204,7 +1188,7 @@ bool MainWindow::update_fpd_handler_on_new_model(fpd_model_info_t* model)
 
 void MainWindow::on_fpdSetting_clicked()
 {
-    if (!canChangeSettings() || !m_curr_fpd_model || m_curr_fpd_model->sid != FPD_SID_PZM_STATIC)
+    if (!operationPermissions().changeSettings || !m_curr_fpd_model || m_curr_fpd_model->sid != FPD_SID_PZM_STATIC)
         return;
     maskWidget->show();
     fpdSetting->updateTriggerMode();
@@ -1250,7 +1234,7 @@ int MainWindow::ConnectionControllerAndSetting()
 
 void MainWindow::initializeController()
 {
-    if (!canWriteParameters())
+    if (!operationPermissions().writeParameters)
         return;
     const auto &cfg = SettingCfg::getInstance().getSystemSettingCfg();
     drController->stopMonitoring();
@@ -1707,7 +1691,7 @@ void MainWindow::goto_user_input_dialog()
 
 void MainWindow::on_exposureSelCombox_currentIndexChanged(int index)
 {
-    if (!canEditParameters())
+    if (!operationPermissions().editParameters)
     {
         const QSignalBlocker blocker(ui->exposureSelCombox);
         const int key = SettingCfg::getInstance().getSystemSettingCfg().currExposureOpt;
@@ -1733,12 +1717,12 @@ void MainWindow::applyParameters(int key, int vol, int amt, int duration)
     candidate.tubeAmt = amt;
     candidate.exposureTimeIndex = duration;
     candidate.currExposureOpt = key;
-    if (!canEditParameters() || !candidate.exposureValid() || !cfg.getExposureOptsCfg().contains(key))
+    if (!operationPermissions().editParameters || !candidate.exposureValid() || !cfg.getExposureOptsCfg().contains(key))
         return;
     ssc = candidate;
     cfg.writeSettingConfig(&ssc, nullptr);
     update_exposure_parameters_display_on_main();
-    if (canWriteParameters())
+    if (operationPermissions().writeParameters)
         initializeController();
 }
 
@@ -1764,7 +1748,7 @@ void MainWindow::update_exposure_parameters_display_on_main()
 
 void MainWindow::on_exposureSelCombox_activated(int index)
 {
-    if (!canEditParameters())
+    if (!operationPermissions().editParameters)
         return;
     const auto &options = SettingCfg::getInstance().getExposureOptsCfg();
     const auto opt = options.constFind(ui->exposureSelCombox->itemData(index).toInt());

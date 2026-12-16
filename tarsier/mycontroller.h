@@ -1,6 +1,7 @@
 #ifndef MYCONTROLLER_H
 #define MYCONTROLLER_H
 
+#include "connection_state.h"
 #include <QObject>
 #include <QSet>
 #include <QModbusDevice>
@@ -10,15 +11,6 @@ QT_BEGIN_NAMESPACE
 class QModbusClient;
 class QModbusReply;
 QT_END_NAMESPACE
-
-enum Enm_Connect_State
-{
-    Connected = 0,
-    Connecting = 1,
-    Disconnected = 2,
-    Disconnecting = 3,
-    ConnectError = 4,
-};
 
 /**
  * @brief DR 下位机的 Modbus RTU/TCP 传输层。寄存器含义见 dr/dr_registers.h。

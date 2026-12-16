@@ -1656,6 +1656,13 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(&window, "onTextMessageReceived",
                                          Q_ARG(QString, QString("{\"exposure\":1}"))));
         QCOMPARE(requests, 1);
+        QVERIFY(!window.findChild<QComboBox *>("exposureSelCombox")->isEnabled());
+        QVERIFY(!window.findChild<QPushButton *>("range")->isEnabled());
+        QVERIFY(window.findChild<QPushButton *>("connect")->isEnabled());
+        const int before = writes;
+        QTest::keyClick(&window, Qt::Key_Pause);
+        QVERIFY(QMetaObject::invokeMethod(&window, "on_range_clicked"));
+        QCOMPARE(writes, before);
         // 迟到帧不得替换保留的原始像素和参数快照。
         deliverFrame(window, 99);
         allowRaw = allowTiff = true;
@@ -2058,6 +2065,74 @@ private slots:
         emit controller->writeDataFinished(13, true, lastWrite);
         emit controller->writeDataFinished(13, true, lastWrite);
         QCOMPARE(acquisitions, 1);
+    }
+
+    void coordinatorDevicePermissions()
+    {
+        using Detector = ExposureCoordinator::Detector;
+        ExposureCoordinator operation;
+        ExposureCoordinator::Conditions c;
+        c.configValid = true;
+        c.controller = Connected;
+        c.confirmed = true;
+        QVERIFY(!operation.permissions(c).expose);
+        c.model = Detector::None;
+        c.modelMatches = true;
+        QVERIFY(operation.permissions(c).expose);
+        c.detector = Connected;
+        QVERIFY(!operation.permissions(c).expose);
+        c.model = Detector::Pzm;
+        QVERIFY(!operation.permissions(c).expose);
+        c.pzmReady = true;
+        QVERIFY(operation.permissions(c).expose);
+        c.settingsBusy = true;
+        QVERIFY(!operation.permissions(c).expose);
+        c.settingsBusy = false;
+        c.modelMatches = false;
+        QVERIFY(!operation.permissions(c).writeParameters);
+        QVERIFY(!operation.permissions(c).expose);
+        c.modelMatches = true;
+        QVERIFY(operation.begin(1));
+        const auto busy = operation.permissions(c);
+        QVERIFY(busy.devicesReady);
+        QVERIFY(!busy.expose && !busy.editParameters && !busy.toggleDetector);
+        c.detector = Disconnecting;
+        QVERIFY(!operation.permissions(c).devicesReady);
+    }
+
+    void coordinatorRecoveryPermissions()
+    {
+        ExposureCoordinator operation;
+        ExposureCoordinator::Conditions c;
+        c.controller = Connected;
+        c.detector = Connected;
+        c.model = ExposureCoordinator::Detector::Pzm;
+        c.configValid = c.modelMatches = c.pzmReady = c.confirmed = true;
+        c.pendingRecord = c.unsavedFrame = true;
+        const auto blocked = operation.permissions(c);
+        QVERIFY(!blocked.expose && !blocked.editParameters && !blocked.writeParameters);
+        QVERIFY(blocked.toggleDetector);
+        operation.markUncertain();
+        c.controller = Disconnected;
+        QVERIFY(!operation.permissions(c).showVerification);
+        c.unsavedFrame = false;
+        c.resetRequired = true;
+        QVERIFY(operation.permissions(c).toggleDetector);
+        QVERIFY(!operation.permissions(c).verify);
+        c.resetRequired = false;
+        c.detector = Disconnected;
+        QVERIFY(operation.permissions(c).verify);
+        operation.reset();
+        c.controller = Connected;
+        c.confirmed = false;
+        const auto mismatch = operation.permissions(c);
+        QVERIFY(mismatch.writeParameters && !mismatch.changeSettings && !mismatch.toggleDetector);
+        c.syncing = true;
+        QVERIFY(!operation.permissions(c).writeParameters);
+        c.syncing = false;
+        c.pendingRecord = false;
+        QVERIFY(operation.permissions(c).changeSettings);
+        QVERIFY(operation.permissions(c).toggleDetector);
     }
 
     void coordinatorStatusRequests()

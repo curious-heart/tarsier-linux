@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../connection_state.h"
 #include <QByteArray>
 #include <QList>
 
@@ -14,6 +15,36 @@ public:
     enum class WriteResult { Failed, ControllerOnly, WithDetector };
     enum class Reply { Ignored, Failed, TooLate, Accepted };
     enum class Status { Unchanged, Busy, StopPolling, WaitForImage, Complete };
+
+    enum class Detector { Unselected, None, Pzm };
+    struct Conditions {
+        Enm_Connect_State controller = Disconnected;
+        Enm_Connect_State detector = Disconnected;
+        Detector model = Detector::Unselected;
+        bool modelMatches = false;
+        bool pzmReady = false;
+        bool resetRequired = false;
+        bool configValid = false;
+        bool settingsBusy = false;
+        bool syncing = false;
+        bool confirmed = false;
+        bool unsavedFrame = false;
+        bool pendingRecord = false;
+    };
+
+    struct Permissions {
+        bool devicesReady;
+        bool expose;
+        bool editParameters;
+        bool writeParameters;
+        bool changeSettings;
+        bool toggleDetector;
+        bool showVerification;
+        bool verify;
+    };
+
+    /** 根据当前设备与存储条件计算许可。刷新界面和执行操作时分别求值，不缓存。 */
+    Permissions permissions(const Conditions &conditions) const;
 
     State state() const { return current; }
     void checkIdle() { current = State::CheckingIdle; }

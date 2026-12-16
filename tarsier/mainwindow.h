@@ -110,9 +110,7 @@ private:
     void loadBrightContrastAdjuster();
     bool ConnectionFPD();
     void disconnect_works();
-    bool devicesReady() const;
-    bool canEditParameters() const;
-    bool canWriteParameters() const;
+    ExposureCoordinator::Permissions operationPermissions() const;
     void initializeController();
     void onParameterSyncSucceeded();
     void bindDrController();
@@ -126,8 +124,6 @@ private:
     void statusCheckFailed(const QString &reason);
     void receivedExposureStatus(quint16 status);
     void exposureUncertain(const QString &reason);
-    bool canExpose() const;
-    bool canChangeSettings() const;
     void refreshDeviceControls();
     void reconnectController();
     bool requestExposure();
