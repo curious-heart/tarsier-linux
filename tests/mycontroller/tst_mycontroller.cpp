@@ -6,6 +6,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "mycontroller.h"
+#include "dr/dr_controller.h"
 #include "settingcfg.h"
 
 // 仅使用回环地址和本进程创建的伪终端，不读取部署目录配置。
@@ -20,10 +21,8 @@ class ControllerTest : public QObject
     QScopedPointer<QSignalSpy> writes;
     QScopedPointer<QSignalSpy> states;
 
-    void verifySerialRead(QFile &master)
+    void replySerialMeters(QFile &master)
     {
-        QSignalSpy replies(controller.data(), &MyController::readDataFinished);
-        controller->readData(8, 2, 1, 23);
         QByteArray request;
         QElapsedTimer timer;
         timer.start();
@@ -39,6 +38,13 @@ class ControllerTest : public QObject
         QCOMPARE(request, QByteArray::fromHex("01030008000245c9"));
         const auto response = QByteArray::fromHex("010304000100022a32");
         QCOMPARE(::write(master.handle(), response.constData(), response.size()), ssize_t(response.size()));
+    }
+
+    void verifySerialRead(QFile &master)
+    {
+        QSignalSpy replies(controller.data(), &MyController::readDataFinished);
+        controller->readData(8, 2, 1, 23);
+        replySerialMeters(master);
         QTRY_COMPARE(replies.size(), 1);
         using Values = QMap<int, quint16>;
         const Values expected{{8, 1}, {9, 2}};
@@ -82,6 +88,71 @@ private slots:
     {
         controller.reset();
         peer.reset();
+    }
+
+    void drRtuWithoutWindow()
+    {
+        QFile master;
+        auto &cfg = SettingCfg::getInstance().getSystemSettingCfg();
+        cfg.hvCtrlIntfName = createPty(master);
+        QVERIFY(cfg.hvCtrlIntfName.startsWith("/dev/pts/"));
+        DrController dr(*controller);
+        connect(controller.data(), &MyController::readDataFinished, &dr,
+                [&dr](const QMap<int, quint16> &values, quint64 id) {
+            dr.processMonitoringReply(values, id, true);
+        });
+        QSignalSpy voltage(&dr, &DrController::voltageRead);
+        QSignalSpy current(&dr, &DrController::currentRead);
+        QCOMPARE(controller->ConnectionController(), 0);
+        dr.readMeters(1);
+        replySerialMeters(master);
+        QTRY_COMPARE(voltage.size(), 1);
+        QCOMPARE(current.size(), 1);
+        QCOMPARE(voltage.first().first().toInt(), 1);
+        QCOMPARE(current.first().first().toInt(), 2);
+    }
+
+    // 使用正式传输和业务模块，无需 MainWindow、PZM 或屏幕。
+    void drTcpWithoutWindow()
+    {
+        DrController dr(*controller);
+        connect(controller.data(), &MyController::writeDataFinished, &dr, &DrController::processParameterReply);
+        connect(controller.data(), &MyController::readDataFinished, &dr,
+                [&dr](const QMap<int, quint16> &values, quint64 id) {
+            dr.processMonitoringReply(values, id, true);
+        });
+        QSignalSpy confirmed(&dr, &DrController::parameterSyncSucceeded);
+        QSignalSpy level(&dr, &DrController::batteryLevelRead);
+        QSignalSpy duration(&dr, &DrController::durationRead);
+        connectLoopback();
+        QVERIFY(peer);
+        QVERIFY(dr.synchronizeParameters({70, 3000, 0}, 1));
+        QTRY_COMPARE(peer->bytesAvailable(), qint64(36));
+        const auto batch = peer->readAll();
+        QCOMPARE(batch.mid(7, 5), QByteArray::fromHex("0600050046"));
+        QCOMPARE(batch.mid(19, 5), QByteArray::fromHex("0600060bb8"));
+        QCOMPARE(batch.mid(31, 5), QByteArray::fromHex("06000701f4"));
+        QCOMPARE(confirmed.size(), 0);
+        peer->write(batch.mid(24) + batch.left(24));
+        QTRY_COMPARE(confirmed.size(), 1);
+
+        dr.startMonitoring([] { return 1; }, false);
+        QTRY_COMPARE(peer->bytesAvailable(), qint64(12));
+        const auto battery = peer->readAll();
+        QCOMPARE(battery.mid(7), QByteArray::fromHex("03000e0001"));
+        peer->write(battery.left(5) + QByteArray::fromHex("05010302004b"));
+        QTRY_COMPARE(level.size(), 1);
+        QCOMPARE(level.first().first().toInt(), 75);
+        dr.stopMonitoring();
+
+        dr.readDuration(1);
+        QTRY_COMPARE(peer->bytesAvailable(), qint64(12));
+        const auto time = peer->readAll();
+        QCOMPARE(time.mid(7), QByteArray::fromHex("0300070001"));
+        peer->write(time.left(5) + QByteArray::fromHex("0501030202bb"));
+        QTRY_COMPARE(duration.size(), 1);
+        QCOMPARE(duration.first().at(0).toInt(), 699);
+        QCOMPARE(duration.first().at(1).toInt(), 4);
     }
 
     void tcpConnectDeadline()

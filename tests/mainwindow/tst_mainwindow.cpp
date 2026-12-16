@@ -347,7 +347,7 @@ private slots:
         const QList<int> expected{0, 0, 5, 7, 10, 15, 20, 30, 40, 50, 60, 70, 80, 90, 100, 100};
         for (int i = 0; i < cells.size(); ++i)
         {
-            dr.processMonitoringReply({{15, quint16(cells[i] * 6)}});
+            dr.processMonitoringReply({{15, quint16(cells[i] * 6)}}, 0, true);
             QCOMPARE(levels.size(), 1);
             QCOMPARE(levels.takeFirst().first().toInt(), expected[i]);
             QCOMPARE(voltages.size(), 1);
@@ -791,11 +791,13 @@ private slots:
         MyController transport;
         DrController dr(transport);
         dr.readDuration(1);
+        QSignalSpy received(&dr, &DrController::durationRead);
         const auto paused = lastTimeRead;
         dr.stopMonitoring();
         dr.readDuration(1);
         QCOMPARE(timeReads, 1);
-        QVERIFY(!dr.takeDurationReply(paused));
+        dr.processMonitoringReply({{7, 500}}, paused, true);
+        QCOMPARE(received.size(), 0);
         dr.readDuration(1);
         const auto old = lastTimeRead;
         QVERIFY(old != paused);
@@ -805,10 +807,36 @@ private slots:
         dr.readDuration(1);
         QCOMPARE(timeReads, 3);
         QVERIFY(lastTimeRead != old);
-        QVERIFY(!dr.takeDurationReply(old));
-        QVERIFY(!dr.takeDurationReply(0));
-        QVERIFY(dr.takeDurationReply(lastTimeRead));
-        QVERIFY(!dr.takeDurationReply(lastTimeRead));
+        dr.processMonitoringReply({{7, 500}}, old, true);
+        dr.processMonitoringReply({{7, 500}}, 0, true);
+        QCOMPARE(received.size(), 0);
+        dr.processMonitoringReply({{7, 699}}, lastTimeRead, true);
+        dr.processMonitoringReply({{7, 699}}, lastTimeRead, true);
+        QCOMPARE(received.size(), 1);
+        QCOMPARE(received.first().at(0).toInt(), 699);
+        QCOMPARE(received.first().at(1).toInt(), 4);
+    }
+
+    void durationReplyValidation()
+    {
+        MyController transport;
+        DrController dr(transport);
+        QSignalSpy unmatched(&dr, &DrController::durationUnmatched);
+        QSignalSpy received(&dr, &DrController::durationRead);
+        QSignalSpy failed(&dr, &DrController::parameterSyncFailed);
+        dr.readDuration(1);
+        dr.processMonitoringReply({{7, 700}}, lastTimeRead, false);
+        QCOMPARE(received.size(), 0);
+        QCOMPARE(failed.size(), 0);
+        dr.readDuration(1);
+        dr.processMonitoringReply({{8, 700}}, lastTimeRead, true);
+        QCOMPARE(failed.size(), 1);
+        dr.readDuration(1);
+        dr.processMonitoringReply({{7, 725}}, lastTimeRead, true);
+        QCOMPARE(unmatched.size(), 1);
+        QCOMPARE(unmatched.first().first().toInt(), 725);
+        QCOMPARE(failed.size(), 2);
+        QCOMPARE(received.size(), 0);
     }
 
     void interruptedParameterBatch()

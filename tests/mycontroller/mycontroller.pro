@@ -6,3 +6,4 @@ INCLUDEPATH += $$app
 SOURCES += tst_mycontroller.cpp $$app/mycontroller.cpp $$app/settingcfg.cpp \
     $$app/fpdmodels.cpp $$app/logger.cpp $$app/version_def.cpp
 HEADERS += $$app/mycontroller.h $$app/settingcfg.h $$app/logger.h
+include($$app/dr/dr.pri)

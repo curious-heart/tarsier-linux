@@ -117,8 +117,9 @@ private:
     bool canWriteParameters() const;
     void initializeController();
     void onParameterSyncSucceeded();
+    void bindDrController();
     void bindMonitoringDisplay();
-    void applyDurationRead(quint16 milliseconds);
+    void applyDurationRead(quint16 milliseconds, int index);
     void startControllerMonitoring();
     void onParameterFailure();
     QString parameterFailureMessage() const;

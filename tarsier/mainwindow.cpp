@@ -367,29 +367,7 @@ void MainWindow::InitActions(){
             this, &MainWindow::on_exposureUserInputDone);
 
 
-    connect(controller, &MyController::modbusErrorOccurred, this, [this](const QString &message) {
-        if (controllerError.isEmpty())
-        {
-            const auto &cfg = SettingCfg::getInstance().getSystemSettingCfg();
-            const auto port = cfg.hvCtrlIntfName;
-            if (port == gs_hvCtrlIntfName_NIC)
-                controllerError = tr("TCP %1:%2 %3").arg(cfg.mb_tcp_ip_addr).arg(cfg.mb_tcp_port).arg(message);
-            else
-                controllerError = message.contains(port) ? message : tr("串口 %1：%2").arg(port, message);
-        }
-        onErrorOccurred(controllerError);
-    });
-    connect(drController, &DrController::parameterSyncStarted, this, &MainWindow::refreshDeviceControls);
-    connect(drController, &DrController::parameterSyncSucceeded, this, &MainWindow::onParameterSyncSucceeded);
-    connect(drController, &DrController::parameterSyncFailed, this, &MainWindow::onParameterFailure);
-    connect(drController, &DrController::durationReadDue, this, [this](int station) {
-        if (canWriteParameters() && parametersConfirmed)
-            drController->readDuration(station);
-    });
-    bindMonitoringDisplay();
-    connect(controller,&MyController::readDataFinished,this,&MainWindow::onReadControllerDataFinished);
-    connect(controller,&MyController::writeDataFinished,this,&MainWindow::onWriteControllerDataFinished);
-    connect(controller,&MyController::modbusStateChanged,this,&MainWindow::onControllerConnectStateChanged);
+    bindDrController();
 
     connect(readExposureStatusTimer, &QTimer::timeout, this, &MainWindow::onReadExposureStatusTimerOutTime);
     connect(m_pzm_conn_timer, &QTimer::timeout, this, &MainWindow::onPzmConnectionTimeout);
@@ -979,11 +957,41 @@ void MainWindow::onErrorOccurred(QString errorInfo){
 }
 
 
-/**
- * @brief MainWindow::onReadControllerDataFinished 读取下位机控制器中的数据完成
- * @param map 返回的值
- */
-void MainWindow::onReadControllerDataFinished(QMap<int, quint16> map, quint64 requestId){
+/** DR 接入入口。连接前先绑定信号，兼容同步完成和异步回复。 */
+void MainWindow::bindDrController()
+{
+    connect(controller, &MyController::modbusErrorOccurred, this, [this](const QString &message) {
+        if (controllerError.isEmpty())
+        {
+            const auto &cfg = SettingCfg::getInstance().getSystemSettingCfg();
+            const auto port = cfg.hvCtrlIntfName;
+            if (port == gs_hvCtrlIntfName_NIC)
+                controllerError = tr("TCP %1:%2 %3").arg(cfg.mb_tcp_ip_addr).arg(cfg.mb_tcp_port).arg(message);
+            else
+                controllerError = message.contains(port) ? message : tr("串口 %1：%2").arg(port, message);
+        }
+        onErrorOccurred(controllerError);
+    });
+    connect(drController, &DrController::parameterSyncStarted, this, &MainWindow::refreshDeviceControls);
+    connect(drController, &DrController::parameterSyncSucceeded, this, &MainWindow::onParameterSyncSucceeded);
+    connect(drController, &DrController::parameterSyncFailed, this, &MainWindow::onParameterFailure);
+    connect(drController, &DrController::durationReadDue, this, [this](int station) {
+        if (canWriteParameters() && parametersConfirmed)
+            drController->readDuration(station);
+    });
+    connect(drController, &DrController::durationRead, this, &MainWindow::applyDurationRead);
+    connect(drController, &DrController::durationUnmatched, this, [](quint16 milliseconds) {
+        DIY_LOG(LOG_WARN, QString("无法匹配回读时间 %1 ms").arg(milliseconds));
+    });
+    bindMonitoringDisplay();
+    connect(controller, &MyController::readDataFinished, this, &MainWindow::onReadControllerDataFinished);
+    connect(controller, &MyController::writeDataFinished, this, &MainWindow::onWriteControllerDataFinished);
+    connect(controller, &MyController::modbusStateChanged, this, &MainWindow::onControllerConnectStateChanged);
+}
+
+void MainWindow::onReadControllerDataFinished(QMap<int, quint16> map, quint64 requestId)
+{
+    // 恢复核对和操作状态有独立的请求编号与失败处理，优先于常规监测。
     if (controllerConnectState != Connected)
         return;
     if (requestId && requestId == parameterReadId)
@@ -1017,33 +1025,13 @@ void MainWindow::onReadControllerDataFinished(QMap<int, quint16> map, quint64 re
             receivedExposureStatus(map.value(ExposureStatus));
         return;
     }
-    if (requestId)
-    {
-        if (!drController->takeDurationReply(requestId))
-            return;
-        if (map.size() != 1 || !map.contains(ExposureTime))
-        {
-            drController->rejectParameters();
-            return;
-        }
-    }
-    if (!parametersConfirmed || exposureState != ExposureState::Idle || fpdConnectState == ConnectError)
-        return;
-    if (requestId)
-        applyDurationRead(map.value(ExposureTime));
-    else
-        drController->processMonitoringReply(map);
+    const bool acceptReadings = parametersConfirmed && exposureState == ExposureState::Idle
+            && fpdConnectState != ConnectError;
+    drController->processMonitoringReply(map, requestId, acceptReadings);
 }
 
-void MainWindow::applyDurationRead(quint16 milliseconds)
+void MainWindow::applyDurationRead(quint16 milliseconds, int index)
 {
-    const int index = DrParameters::monitoringIndex(milliseconds);
-    if (index < 0)
-    {
-        DIY_LOG(LOG_WARN, QString("无法匹配回读时间 %1 ms").arg(milliseconds));
-        drController->rejectParameters();
-        return;
-    }
     auto &cfg = SettingCfg::getInstance().getSystemSettingCfg();
     if (cfg.exposureTimeIndex != index && canWriteParameters())
     {
@@ -1129,13 +1117,8 @@ void MainWindow::on_exposure_clicked()
 void MainWindow::on_range_clicked(){
     if (!parametersConfirmed || !canWriteParameters() || !ui->range->isEnabled())
         return;
-    bool checkedFlag=ui->range->isChecked();
-    int val=checkedFlag?1:0;
-    QVector<quint16> qv;
-    qv.append(val);
-    int serverAddress=SettingCfg::getInstance().getSystemSettingCfg().serverAddress;
-    controller->writeData(Enm_Controller_Address::RangeIndicationStart,1,serverAddress,qv);
-    drController->startRangeMonitoring();
+    const int station = SettingCfg::getInstance().getSystemSettingCfg().serverAddress;
+    drController->setRangeIndicator(station, ui->range->isChecked());
 }
 
 

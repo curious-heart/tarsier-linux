@@ -10,8 +10,10 @@ struct DrParameters;
 
 /**
  * @brief DR 参数同步和常规监测。与 MyController 在同一线程使用，不依赖窗口或配置单例。
- * 读取结果经 MyController::readDataFinished 返回。上层过滤会话和业务状态后，
- * 仅把无编号的后台回复交给 processMonitoringReply，按实际返回的字段更新。
+ * 复用入口见 MainWindow::bindDrController。构造时自动监听传输层断开通知。
+ * 上层先连接业务信号，再启动通信。写回复核对设备状态后转交 processParameterReply。
+ * 读回复先分流恢复和操作请求，剩余回复交给 processMonitoringReply。
+ * 传输层 MyController 仍从 SettingCfg 获取连接配置，业务层只接收参数和站号。
  */
 class DrController : public QObject
 {
@@ -43,6 +45,8 @@ public:
      * 供给站号的函数须在监测期间有效。调用前由上层确认设备空闲且参数已同步。
      */
     void startMonitoring(std::function<int()> station, bool rangeActive);
+    /** 提交范围指示请求并启动状态回读，实际显示以 rangeStatusRead 为准。 */
+    void setRangeIndicator(int station, bool active);
     /** 范围指示操作后按需启动，重复调用不重置正在运行的周期。 */
     void startRangeMonitoring();
     /** 暂停轮询并作废在途时间回读。断开前仍需等待其回复才能再读同一地址。 */
@@ -56,9 +60,11 @@ public:
     /** 先登记编号再提交，同一会话最多保留一个在途的时间请求。 */
     void readDuration(int station);
     void invalidateDurationRead();
-    /** 只消费编号匹配的时间回复。已作废的回复释放占位但返回 false。 */
-    bool takeDurationReply(quint64 requestId);
-    void processMonitoringReply(const QMap<int, quint16> &values);
+    /**
+     * @brief 解析后台读数及带编号的时间回读。过期编号、无编号的时间值均忽略。
+     * @param acceptReadings 上层允许更新监测结果时为 true。暂停时仍须消费在途回复。
+     */
+    void processMonitoringReply(const QMap<int, quint16> &values, quint64 requestId, bool acceptReadings);
 
     enum class DeviceState { Normal, HighTemperature, LowTemperature, InternalError, LowVoltage, Unknown };
     Q_ENUM(DeviceState)
@@ -70,6 +76,10 @@ signals:
     void parameterSyncFailed();
     /** 电压和电流请求提交后，通知上层按当前状态决定是否追加同一站号的时间读取。 */
     void durationReadDue(int station);
+    /** 原始毫秒数用于显示，匹配后的档位用于同步本地配置。 */
+    void durationRead(quint16 milliseconds, int index);
+    /** 保留未匹配的原值供上层记录，失败处理仍走 parameterSyncFailed。 */
+    void durationUnmatched(quint16 milliseconds);
     void stateRead(DeviceState state);
     void voltageRead(quint16 value);
     void currentRead(quint16 value); // 原始整数，物理单位及倍率待协议确认。
@@ -80,6 +90,7 @@ signals:
     void communicationSettingsRead(quint16 baudRate, quint16 station);
 
 private:
+    bool takeDurationReply(quint64 requestId);
     void failParameterSync();
     void endSession();
     bool parameterFailure = false;

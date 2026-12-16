@@ -187,6 +187,12 @@ void DrController::startMonitoring(std::function<int()> station, bool rangeActiv
     readBatteryLevel(currentStation());
 }
 
+void DrController::setRangeIndicator(int station, bool active)
+{
+    transport.writeData(RangeIndicationStart, 1, station, {quint16(active)});
+    startRangeMonitoring();
+}
+
 void DrController::startRangeMonitoring()
 {
     if (metersTimer.isActive() && !rangeTimer.isActive())
@@ -248,8 +254,35 @@ bool DrController::takeDurationReply(quint64 requestId)
     return valid;
 }
 
-void DrController::processMonitoringReply(const QMap<int, quint16> &values)
+void DrController::processMonitoringReply(const QMap<int, quint16> &values, quint64 requestId,
+                                          bool acceptReadings)
 {
+    if (requestId)
+    {
+        if (!takeDurationReply(requestId))
+            return;
+        // 先检查匹配回复的完整性，再按上层状态决定是否同步时间档位。
+        if (values.size() != 1 || !values.contains(ExposureTime))
+        {
+            rejectParameters();
+            return;
+        }
+        if (!acceptReadings)
+            return;
+        const auto milliseconds = values.value(ExposureTime);
+        const int index = DrParameters::monitoringIndex(milliseconds);
+        if (index < 0)
+        {
+            emit durationUnmatched(milliseconds);
+            rejectParameters();
+            return;
+        }
+        emit durationRead(milliseconds, index);
+        return;
+    }
+    if (!acceptReadings)
+        return;
+
     // 保持按地址升序处理。无编号的时间、操作状态和参数回读不参与业务确认。
     for (auto it = values.cbegin(); it != values.cend(); ++it)
     {
